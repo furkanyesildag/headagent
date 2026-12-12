@@ -33,6 +33,7 @@ All text files are UTF-8 Markdown. Frontmatter, where used, is YAML between `---
 - `targets` (string[], required): which native files a renderer should produce. Known ids: `claude`, `agents`, `gemini`, `cursor`, `copilot`, `windsurf`, `cline`, `antigravity`. Renderers MUST ignore unknown ids with a warning rather than fail, so bundles stay forward compatible.
 - `agents` (object, optional): runner overrides and custom runners (§9).
 - `teams` (object, optional): named team definitions (§10).
+- `gates` (array of strings, optional): quality gates, shell commands every writing task of `headagent team` must pass where it worked.
 
 ## 3. Context — `context.md`
 

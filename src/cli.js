@@ -8,7 +8,7 @@ import { serve } from './mcp.js';
 import { ROLES, defaultChain, delegate, fanout, manifestOf, parseChain, relay, work } from './orchestrate.js';
 import { RUNNER_IDS, installedAgents } from './runners.js';
 import { parseAgentSpec } from './spec.js';
-import { followUpRun, orgChart, recoverRun, resolveTeam, runTeam, turnTasks } from './team.js';
+import { answerPlan, followUpRun, gateList, orgChart, recoverRun, resolveTeam, runTeam, turnTasks } from './team.js';
 import { demoRun, liveDashboard, loadTimeline, renderDashboard, snapshot } from './tui.js';
 import { claimFiles, listLeases, postSteer, releaseFiles } from './bus.js';
 import { doctor, setup } from './setup.js';
@@ -19,7 +19,7 @@ import { playIntro } from './intro.js';
 import { AGENTS, checkAgents, onboarding, stopChecks } from './onboard.js';
 import { Cancelled, confirm as askYes, input as askLine } from './prompt.js';
 import { checkBundle, importFiles, initBundle, syncBundle } from './ops.js';
-import { agentLabel, listSessions, resolveSession } from './sessions/index.js';
+import { agentLabel, listSessions, projectRoot, resolveSession } from './sessions/index.js';
 import { TARGETS, TARGET_IDS } from './targets.js';
 import { VERSION } from './version.js';
 import { topic, TOPICS } from './guide.js';
@@ -48,12 +48,15 @@ const HELP = [
   row('headagent team --demo', 'a simulated run, no agents or API calls needed'),
   row('headagent continue ["<what next>"]', 'pick up a conversation where you left off: the same lead (it remembers) and team', '--run <id> · --list · no text: open it in the app'),
   row('headagent ship', 'commit a finished run (only the team\'s changes) to a new branch, switch to it', '--run <id> · --branch <name> · --stay · --push · --pr (push + draft PR via gh) · --force'),
+  row('headagent approve', 'approve the plan a lead is waiting on', '--change "…" to ask for a different plan · --cancel · --run <id>'),
   row('headagent steer <agent> "<msg>"', 'tell an agent something while it works: it takes it in and carries on', '--run <id> · --as <name> · --revise to re-queue its task · or press m / r in the dashboard'),
   group('Team runs', 'flags for headagent team'),
   row('--lead / --members', 'agent[@model][:role], e.g. codex@gpt-6-luna:backend; roles like review make a member read-only; model+model lets the lead pick per task'),
   row('--audit <agent@model|auto>', 'an independent auditor from another vendor checks the lead\'s result', '--audit-rounds 1'),
   row('--worktrees', 'each writer works in its own git worktree, in parallel; changes merge back when done'),
   row('--budget <usd>', 'cost cap: once the run has cost this much (as the CLIs report it), no new task starts'),
+  row('--approve-plan', 'the lead\'s plan waits for your OK before anyone works: a / e in the dashboard, or headagent approve'),
+  row('--gate "<cmd>"', 'a quality gate every writing task must pass, e.g. --gate "npm test" (a failure goes back to the member once)'),
   row('--no-grill · --brief <file>', 'skip the lead\'s questions, or bring your own brief'),
   row('--branch [name] · --pr', 'if approved: commit to a new branch and switch to it; --pr also pushes + opens a draft PR', '--stay: keep your branch, changes uncommitted · --push · --base <branch> · --no-draft'),
   row('--team <name> · --rounds 1', 'a team saved in .headagent/headagent.json · follow-up rounds after the lead\'s review', '--dry-run · --no-ui · --timeout <sec>'),
@@ -110,7 +113,7 @@ async function printTopic(id) {
 
 function parseArgs(argv) {
   const args = { _: [] };
-  const bools = new Set(['force', 'dry-run', 'stdout', 'short', 'all', 'no-git', 'setup', 'help', 'version', 'json', 'print', 'no-launch', 'loop', 'peek', 'follow', 'failed', 'no-ui', 'demo', 'once', 'worktrees', 'no-grill', 'pr', 'push', 'stay', 'no-draft', 'revise', 'list']);
+  const bools = new Set(['force', 'dry-run', 'stdout', 'short', 'all', 'no-git', 'setup', 'help', 'version', 'json', 'print', 'no-launch', 'loop', 'peek', 'follow', 'failed', 'no-ui', 'demo', 'once', 'worktrees', 'no-grill', 'pr', 'push', 'stay', 'no-draft', 'revise', 'list', 'approve-plan', 'cancel']);
   const optional = new Set(['branch']); // --branch alone, or --branch <name>
   const alias = { h: 'help', v: 'version', n: 'dry-run', f: 'follow' };
   for (let i = 0; i < argv.length; i++) {
@@ -261,19 +264,21 @@ const COMMANDS = {
     }
   },
 
-  handoff(args, cwd) {
-    const { session, h, md } = makeHandoff(cwd, args);
+  handoff(args, here) {
+    const { session, h, md } = makeHandoff(here, args);
     if (args.stdout) { process.stdout.write(md); return; }
+    const cwd = projectRoot(here); // kept at the repository root, wherever in it you run this
     const path = saveHandoff(cwd, md, h);
     console.log(`${green('✓')} Handoff from ${bold(agentLabel(session.agent))} saved → ${cyan(path.replace(cwd + '/', ''))}`);
     console.log(dim(`  ${h.stats.prompts} prompt(s) · ${h.files.length} file(s) · ${h.stats.commands} command(s)${h.stats.failedCommands ? ` (${h.stats.failedCommands} failed)` : ''} · status: ${h.status}`));
     console.log(`\nContinue elsewhere:  ${cyan('codex "$(headagent resume)"')}   ${dim('or')}   ${cyan('headagent switch <agent>')}`);
   },
 
-  resume(args, cwd) {
+  resume(args, here) {
+    const cwd = projectRoot(here);
     let md;
     if (args.from || args.session || !listHandoffs(cwd).length) {
-      md = makeHandoff(cwd, args).md;
+      md = makeHandoff(here, args).md;
     } else {
       const h = readHandoff(cwd, args._[0]);
       if (!h) throw new Error(`No handoff matching "${args._[0]}".`);
@@ -282,8 +287,8 @@ const COMMANDS = {
     process.stdout.write(resumePrompt(md) + '\n');
   },
 
-  handoffs(args, cwd) {
-    const hs = listHandoffs(cwd);
+  handoffs(args, here) {
+    const hs = listHandoffs(projectRoot(here));
     if (!hs.length) { console.log(dim('No handoffs yet. Create one with `headagent handoff`.')); return; }
     for (const h of hs) console.log(`  ${h.file}  ${dim(`${h.from || '?'} · ${h.status || '?'}`)}`);
   },
@@ -292,7 +297,7 @@ const COMMANDS = {
     const to = args._[0];
     if (!LAUNCHERS[to]) throw new Error(`Usage: headagent switch <${Object.keys(LAUNCHERS).join('|')}>`);
     const { session, h, md } = makeHandoff(cwd, { ...args, from: args.from || 'auto' });
-    const path = saveHandoff(cwd, md, h);
+    const path = saveHandoff(projectRoot(cwd), md, h);
     const prompt = resumePrompt(md);
     console.error(`${green('✓')} ${agentLabel(session.agent)} → ${bold(to)}  ${dim(`(handoff saved to ${path.replace(cwd + '/', '')})`)}`);
     if (args['no-launch']) { process.stdout.write(prompt + '\n'); return; }
@@ -408,7 +413,7 @@ const COMMANDS = {
     let briefQa = [];
     let briefUsage = null; let leadSession = null;
     if (grill && !brief) ({ brief, briefQa, briefUsage, leadSession } = await interviewLead(cwd, { goal, team, manifest, timeoutMs: timeout(args) }));
-    await watchTeamJob(cwd, args, { team, manifest, interactive, start: (onEvent) => runTeam(cwd, { goal, team, rounds, auditRounds, worktrees, brief, briefQa, briefUsage, leadSession, timeoutMs: timeout(args), from: args.as || 'human', onEvent, budget: budgetArg(args) }) });
+    await watchTeamJob(cwd, args, { team, manifest, interactive, start: (onEvent) => runTeam(cwd, { goal, team, rounds, auditRounds, worktrees, brief, briefQa, briefUsage, leadSession, timeoutMs: timeout(args), from: args.as || 'human', onEvent, budget: budgetArg(args), approvePlan: Boolean(args['approve-plan']), gates: args.gate ? gateList(args.gate) : null }) });
   },
 
   /**
@@ -455,7 +460,7 @@ const COMMANDS = {
     console.log(`${cyan('◆')} ${bold('Continuing')} ${rec.goal.split('\n')[0].slice(0, 80)} ${dim(`(${rec.id})`)}${rec.leadSession ? dim(' · the lead continues its session') : ''}`);
     const rounds = args.rounds === undefined ? 1 : Number(args.rounds);
     const auditRounds = args['audit-rounds'] === undefined ? 1 : Number(args['audit-rounds']);
-    await watchTeamJob(cwd, args, { team: rec.team, manifest: manifestOf(cwd), interactive, start: (onEvent) => followUpRun(cwd, { runId: rec.id, feedback: text, from: args.as || 'human', onEvent, rounds, auditRounds, timeoutMs: timeout(args), budget: budgetArg(args) }) });
+    await watchTeamJob(cwd, args, { team: rec.team, manifest: manifestOf(cwd), interactive, start: (onEvent) => followUpRun(cwd, { runId: rec.id, feedback: text, from: args.as || 'human', onEvent, rounds, auditRounds, timeoutMs: timeout(args), budget: budgetArg(args), approvePlan: Boolean(args['approve-plan']), gates: args.gate ? gateList(args.gate) : null }) });
   },
 
   ship(args, cwd) {
@@ -505,6 +510,13 @@ const COMMANDS = {
     if (!to || !rest.length) throw new Error('Usage: headagent send <agent|*> "<message>" [--as <name>]');
     const m = send(cwd, { from: args.as || 'human', to, text: rest.join(' ') });
     console.log(`${green('✓')} #${m.seq} → ${to}`);
+  },
+
+  approve(args, cwd) {
+    const change = args.change === true ? null : args.change || (args._.length ? args._.join(' ') : null);
+    const r = answerPlan(cwd, { runId: args.run, approve: !args.cancel && !change, change, cancel: Boolean(args.cancel), reason: args.cancel && args.cancel !== true ? String(args.cancel) : null, from: args.as || 'human' });
+    const said = { approved: `${green('✓')} Plan approved: the team starts.`, change: `${cyan('↻')} Sent to the lead: it writes the plan again and asks you once more.`, cancelled: `${yellow('■')} Cancelled: nothing runs.` }[r.status];
+    console.log(`${said} ${dim(`· run ${r.runId}`)}`);
   },
 
   steer(args, cwd) {
@@ -723,6 +735,16 @@ async function offerShip(cwd, args, res, { interactive }) {
 }
 
 /** Show a team run as it goes (the live dashboard in a terminal, plain lines otherwise), then its result. */
+/** In a plain terminal: approve the plan right here (Enter), ask for a change (type it), or cancel (q). */
+async function askPlan(cwd, runId) {
+  try {
+    const a = (await askLine('Enter approves · type a change for the lead · q cancels: ')).trim();
+    answerPlan(cwd, { runId, ...(a === '' ? { approve: true } : /^(q|quit|cancel)$/i.test(a) ? { cancel: true } : { change: a }) });
+  } catch (e) {
+    if (!/no plan|has no plan/i.test(e.message)) console.log(dim(`  ${e.message} — use headagent approve`));
+  }
+}
+
 async function watchTeamJob(cwd, args, { team, manifest, interactive, start }) {
   const ui = process.stdout.isTTY && !args['no-ui'] && !process.env.CI;
   let plain = !ui;
@@ -730,6 +752,13 @@ async function watchTeamJob(cwd, args, { team, manifest, interactive, start }) {
     if (!plain) return;
     if (e.type === 'start') console.log(`${bold('Team')} ${dim(e.runId)}\n${orgChart(team, manifest, tty ? T : null)}\n`);
     if (e.type === 'lead') console.log(`${cyan('◆')} ${bold(e.lead)} ${e.status}`);
+    if (e.type === 'plan-approval' && e.phase === 'pending') {
+      console.log(`\n${bold('Plan')} ${dim(`(${e.plan.length} task(s)) — waiting for your OK`)}\n${e.plan.map((t) => `  ${t.key} ${bold(t.assignee)} ${dim(`(${t.mode})`)} ${t.title}`).join('\n')}`);
+      if (process.stdin.isTTY) askPlan(cwd, e.runId);
+      else console.log(dim(`  Approve from another terminal: headagent approve  ·  --change "…"  ·  --cancel`));
+    }
+    if (e.type === 'plan-approval' && e.phase !== 'pending') console.log(`${e.phase === 'approved' ? green('✓') : e.phase === 'cancelled' ? yellow('■') : cyan('↻')} plan ${e.phase}${e.text ? dim(`: ${e.text}`) : ''}`);
+    if (e.type === 'budget') console.log(`${yellow('!')} budget reached ($${e.costUsd.toFixed(2)} of $${e.budgetUsd.toFixed(2)}): ${e.skipped} task(s) not started`);
     if (e.type === 'audit' && e.phase === 'start') console.log(`${cyan('◎')} ${bold(e.auditor)} auditing the lead's result${e.round > 1 ? ' again' : ''}`);
     if (e.type === 'audit' && e.phase === 'end') console.log(`${e.verdict === 'APPROVE' ? green('✓') : e.ok ? yellow('!') : red('✗')} ${bold(e.auditor)} ${e.verdict || (e.ok ? 'no verdict' : 'failed')}`);
     if (e.type === 'steer') for (const s of e.steers) console.log(`${cyan(s.revise ? '↺' : '✉')} ${bold(e.agent)}${e.task ? dim(` ${e.task}`) : ''} ${dim(`${s.from}:`)} ${s.text} ${dim(s.revise ? '(re-queued for a revision)' : e.how === 'resume' ? '(resumed its session)' : '(restarted with it)')}`);

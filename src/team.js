@@ -19,13 +19,14 @@ import { conversationIds, conversationRecap, conversationRel, readConversation, 
 import { claimTask, completeTask, createTask, inbox, logOffset, readLogFrom, readState, releaseFiles, send, updateRun } from './bus.js';
 import { manifestOf, verdictOf } from './orchestrate.js';
 import { MODES, RUNNERS, SHELL_HINT, delegatePrompt, getRunner, installedAgents, runSteerable, steerMarker } from './runners.js';
-
-/** Can this member take read (research / review) tasks? Goose, say, runs only in write mode. */
-const canRead = (m) => !RUNNERS[m.agent]?.modes || RUNNERS[m.agent].modes.includes('check');
 import { readText, slugify, truncate, writeText } from './util/fs.js';
 import { applyPatch, createWorktree, diffStat, rebaseSnapshot, diffSince, isGitRepo, removeWorktree, snapshotCommit, worktreePatch } from './worktree.js';
 import { parseAgentSpec } from './spec.js';
 import { skillsIndex } from './skills.js';
+import { spawn } from 'node:child_process';
+
+/** Can this member take read (research / review) tasks? Goose, say, runs only in write mode. */
+const canRead = (m) => !RUNNERS[m.agent]?.modes || RUNNERS[m.agent].modes.includes('check');
 
 export { parseAgentSpec };
 
@@ -396,13 +397,13 @@ export function newRunId(goal) {
  * Everything lands in the same run (its tasks, report and dashboard); shipping afterwards ships
  * the whole change, or only the follow-up if the run was already shipped.
  */
-export async function followUpRun(root, { runId, feedback, timeoutMs, from = 'human', onEvent, rounds = 1, auditRounds = 1, via = null, budget = null } = {}) {
+export async function followUpRun(root, { runId, feedback, timeoutMs, from = 'human', onEvent, rounds = 1, auditRounds = 1, via = null, budget = null, approvePlan = false, gates = null } = {}) {
   if (!feedback?.trim()) throw new Error('Say what should change.');
   const rec = continuable(root, runId);
   if (!rec || rec.kind !== 'team') throw new Error(`No team run ${runId}.`);
   if (!rec.ended) throw new Error('That run is still going: message the lead or send a task back from the dashboard instead.');
   if (!rec.team) throw new Error('That run is from an older headagent that did not record its team, so it cannot be continued. Start a new run.');
-  return runTeam(root, { goal: rec.goal, team: rec.team, rounds, auditRounds, timeoutMs, from, onEvent, runId, worktrees: rec.worktrees, brief: rec.brief, followUp: feedback.trim(), followUpVia: via, leadSession: rec.leadSession || null, budget });
+  return runTeam(root, { goal: rec.goal, team: rec.team, rounds, auditRounds, timeoutMs, from, onEvent, runId, worktrees: rec.worktrees, brief: rec.brief, followUp: feedback.trim(), followUpVia: via, leadSession: rec.leadSession || null, budget, approvePlan, gates });
 }
 
 /** The tasks of one turn of a conversation: 0 is the goal, n is follow-up n (its audit rounds too). */
@@ -507,7 +508,7 @@ export function recoverRun(root, runId) {
   return isStale(rec) ? closeRun(root, runId, { reason: 'headagent stopped before the team finished (the app or terminal running it was closed, or it crashed)' }) : rec || null;
 }
 
-async function teamTurn(root, { goal, team, rounds = 1, auditRounds = 1, timeoutMs, from = 'human', onEvent, runId = newRunId(goal), worktrees = false, brief = null, briefQa = [], briefUsage = null, followUp = null, followUpVia = null, leadSession = null, budget = null } = {}) {
+async function teamTurn(root, { goal, team, rounds = 1, auditRounds = 1, timeoutMs, from = 'human', onEvent, runId = newRunId(goal), worktrees = false, brief = null, briefQa = [], briefUsage = null, followUp = null, followUpVia = null, leadSession = null, budget = null, approvePlan = false, gates = null } = {}) {
   if (!goal?.trim()) throw new Error('A team needs a goal.');
   const manifest = manifestOf(root);
   const lead = team || resolveTeam(root);
@@ -547,12 +548,15 @@ async function teamTurn(root, { goal, team, rounds = 1, auditRounds = 1, timeout
       if (r.shipped) { r.shippedBefore = [...(r.shippedBefore || []), r.shipped]; r.shipped = null; }
       Object.assign(r, { status: 'planning', ended: null, round: 1, rounds: rounds + 1, baseSnapshot, endSnapshot: null, owner: ownerNow(), leadInbox: null });
       if (Number(budget) > 0) r.budgetUsd = Number(budget); // a follow-up may raise the cap
+      if (gates) r.gates = gateList(gates);
+      r.approvePlan = Boolean(approvePlan);
+      r.planApproval = null;
       if (r.audit) r.audit = { status: 'pending', round: 0 };
       for (const n of Object.values(r.nodes || {})) { n.status = 'idle'; n.task = null; }
     });
   } else updateRun(root, runId, (r) => {
     Object.assign(r, {
-      kind: 'team', goal, status: 'planning', started: nowIso(), ended: null, round: 1, rounds: rounds + 1, costUsd: 0, from, budgetUsd: Number(budget) > 0 ? Number(budget) : null,
+      kind: 'team', goal, status: 'planning', started: nowIso(), ended: null, round: 1, rounds: rounds + 1, costUsd: 0, from, budgetUsd: Number(budget) > 0 ? Number(budget) : null, gates: gateList(gates ?? manifest.gates), approvePlan: Boolean(approvePlan), planApproval: null,
       ...teamNodes(lead, manifest),
       audit: lead.auditor ? { status: 'pending', round: 0 } : null,
       tasks: [],
@@ -586,7 +590,7 @@ async function teamTurn(root, { goal, team, rounds = 1, auditRounds = 1, timeout
   const thread = { session: leadSession || null, steerFrom: turnStart, digest: prev ? () => conversationDigest(root, { ...(readState(root).runs?.[runId] || prev), id: runId }) : null };
   const kp = prev ? `f${fuN}` : '';
   let runGoal = baseGoal;
-  let result = await leadLoop(root, { goal: runGoal, lead, rounds, timeoutMs, manifest, runId, emit, depth: 0, iso, keyPrefix: kp, thread });
+  let result = await leadLoop(root, { goal: runGoal, lead, rounds, timeoutMs, manifest, runId, emit, depth: 0, iso, keyPrefix: kp, thread, approve: Boolean(approvePlan) });
   // The lead can be asked to revise: it re-plans (with the revision note) and the work runs again,
   // bounded so a loop of revisions cannot spin forever.
   let leadRequeues = 0;
@@ -600,7 +604,7 @@ async function teamTurn(root, { goal, team, rounds = 1, auditRounds = 1, timeout
     result = { ...result, status: 'failed', review: `The lead was re-queued more than 3 times already.\n\n${result.review || ''}` };
   }
   let audit = null;
-  if (lead.auditor && result.status !== 'failed') {
+  if (lead.auditor && !['failed', 'cancelled'].includes(result.status)) {
     const allTasks = [...result.tasks];
     for (let i = 0; ; i++) {
       audit = await runAudit(root, { goal: prev ? `${fullGoal}\n\nThe human then asked for this follow-up, which is binding:\n<follow-up>\n${followUp}\n</follow-up>` : fullGoal, lead, tasks: allTasks, review: result.review, manifest, runId, emit, timeoutMs, round: i + 1 });
@@ -840,6 +844,81 @@ export function overBudget(root, runId) {
   return r?.budgetUsd > 0 && (r.costUsd || 0) >= r.budgetUsd ? { costUsd: r.costUsd || 0, budgetUsd: r.budgetUsd } : null;
 }
 
+/**
+ * Wait for the human to approve the lead's plan (the dashboard's a / e keys, `headagent approve`,
+ * or answerPlan from code). Resolves with { status: 'approved' | 'change' | 'cancelled', text }.
+ */
+async function awaitPlanApproval(root, { runId, lead, plan, planText, emit }) {
+  updateRun(root, runId, (r) => {
+    r.status = 'awaiting-approval';
+    r.planApproval = { status: 'pending', tasks: plan.length, plan: truncate(planText, 4000), at: nowIso() };
+  });
+  setNode(root, runId, lead.name, { status: 'waiting', task: 'waiting for you to approve the plan' });
+  send(root, { from: 'headagent', to: '*', kind: 'status', text: `${lead.name}'s plan (${plan.length} task(s)) waits for your approval: press a in the dashboard, or run \`headagent approve\` (--change "…" to ask for a change, --cancel to stop).`, data: { run: runId, approval: 'pending' } });
+  emit({ type: 'plan-approval', phase: 'pending', runId, plan });
+  for (;;) {
+    const rec = readState(root).runs?.[runId];
+    if (!rec || rec.ended) return { status: 'cancelled', text: 'the run was closed while the plan waited' };
+    const a = rec.planApproval;
+    if (a && a.status !== 'pending') {
+      updateRun(root, runId, (r) => { r.status = a.status === 'approved' ? 'running' : 'planning'; });
+      setNode(root, runId, lead.name, { status: 'idle', task: null });
+      emit({ type: 'plan-approval', phase: a.status, runId, text: a.text || null });
+      return a;
+    }
+    await new Promise((res) => setTimeout(res, STEER_POLL_MS()));
+  }
+}
+
+/**
+ * Answer a plan that waits for approval: { approve: true }, { change: 'text' } or { cancel: true }.
+ * The run is the given one, or the latest one waiting.
+ */
+export function answerPlan(root, { runId, approve = false, change = null, cancel = false, reason = null, from = 'human' } = {}) {
+  const runs = readState(root).runs || {};
+  const run = runId ? runs[runId] : Object.values(runs).filter((r) => r.planApproval?.status === 'pending').sort((a, b) => String(b.updated).localeCompare(String(a.updated)))[0];
+  if (!run) throw new Error(runId ? `No run "${runId}".` : 'No plan is waiting for approval.');
+  if (run.planApproval?.status !== 'pending') throw new Error(`Run ${run.id} has no plan waiting for approval.`);
+  if (!approve && !cancel && !change?.trim()) throw new Error('Approve, cancel, or say what to change.');
+  const status = cancel ? 'cancelled' : approve ? 'approved' : 'change';
+  const text = status === 'change' ? change.trim() : (reason || null);
+  updateRun(root, run.id, (r) => { r.planApproval = { ...r.planApproval, status, text, from, answered: nowIso() }; });
+  send(root, { from, to: '*', kind: 'status', text: status === 'approved' ? `${from} approved the plan.` : status === 'cancelled' ? `${from} cancelled the run before it started${text ? `: ${text}` : ''}.` : `${from} asked the lead to change the plan: ${text}`, data: { run: run.id, approval: status } });
+  return { runId: run.id, status };
+}
+
+/** Quality gates: shell commands every write task must pass ("npm test"), from a list or "a, b". */
+export function gateList(g) {
+  const list = Array.isArray(g) ? g : typeof g === 'string' ? g.split(/\s*(?:,|&&)\s*/) : [];
+  return list.map((x) => String(x).trim()).filter(Boolean);
+}
+
+const GATE_RETRIES = () => Math.max(0, Number(process.env.HEADAGENT_GATE_RETRIES ?? 1));
+
+/** Run one gate command in a folder: { ok, code, output } with the end of its output. */
+export function runGate(cmd, cwd, { timeoutMs = 10 * 60_000 } = {}) {
+  return new Promise((resolve) => {
+    let out = '';
+    let child;
+    try { child = spawn(cmd, { cwd, shell: true, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env: { ...process.env, CI: process.env.CI || '1' } }); } catch (e) { resolve({ ok: false, code: null, output: e.message }); return; }
+    const add = (d) => { out = (out + d).slice(-20_000); };
+    child.stdout.on('data', add);
+    child.stderr.on('data', add);
+    const timer = setTimeout(() => { add(`\n[headagent] gate timed out after ${Math.round(timeoutMs / 1000)}s`); child.kill('SIGKILL'); }, timeoutMs);
+    child.on('error', (e) => { clearTimeout(timer); resolve({ ok: false, code: null, output: `${out}\n${e.message}` }); });
+    child.on('close', (code) => { clearTimeout(timer); resolve({ ok: code === 0, code, output: out.trim() }); });
+  });
+}
+
+/** Run every gate in order; the first that fails stops the rest. */
+async function runGates(gates, cwd) {
+  for (const cmd of gates) {
+    const r = await runGate(cmd, cwd);
+    if (!r.ok) return { ok: false, cmd, code: r.code, output: truncate(r.output.split('\n').slice(-40).join('\n'), 3000) };
+  }
+  return { ok: true };
+}
+
 function setNode(root, runId, name, patch, usage) {
   updateRun(root, runId, (r) => {
     const n = r.nodes?.[name];
@@ -867,7 +946,7 @@ function withWaited(prompt, msgs) {
 }
 
 /** One lead with its members: plan → execute waves → review ⟲ follow-ups. Recurses for sub-teams. */
-async function leadLoop(root, { goal, lead, rounds, timeoutMs, manifest, runId, emit, depth, keyPrefix = '', iso = false, thread = { session: null } }) {
+async function leadLoop(root, { goal, lead, rounds, timeoutMs, manifest, runId, emit, depth, keyPrefix = '', iso = false, thread = { session: null }, approve = false }) {
   const top = depth === 0;
   let leadRuns = 0;
   let resumable = false;
@@ -917,14 +996,36 @@ async function leadLoop(root, { goal, lead, rounds, timeoutMs, manifest, runId, 
   const planned = await runLead('planning', 'splitting the goal into tasks', planPrompt({ goal, lead, manifest, iso, skills: skillsIndex(root), memory: projectMemory(root) }));
   if (planned.requeued) return { requeued: true, status: 'requeued', tasks: [], review: planned.output || '', plan: null, steers: planned.steers, requeuedSeqs: planned.requeuedSeqs };
   if (!planned.ok) return { status: 'failed', tasks: [], review: `Lead ${lead.name} failed to plan: ${planned.error}`, plan: null };
-  let plan = parsePlan(planned.output, lead);
-  if (plan && keyPrefix) plan = plan.map((t) => ({ ...t, key: `${keyPrefix}${t.key}`, dependsOn: t.dependsOn.map((d) => `${keyPrefix}${d}`) }));
-  if (!plan?.length) {
+  const toPlan = (output) => {
+    let p = parsePlan(output, lead);
+    if (p && keyPrefix) p = p.map((t) => ({ ...t, key: `${keyPrefix}${t.key}`, dependsOn: t.dependsOn.map((d) => `${keyPrefix}${d}`) }));
+    if (p?.length) return p;
     const builder = lead.members.find((m) => m.mode !== 'read') || lead.members[0];
-    plan = [{ key: 't1', title: truncate(goal, 120), assignee: builder.name, mode: builder.mode === 'read' ? 'read' : 'write', dependsOn: [], prompt: `${goal}\n\nNotes from the lead:\n${truncate(planned.output, 3000)}` }];
     send(root, { from: lead.name, to: '*', kind: 'status', text: `${lead.name} gave no parseable plan; assigning the whole goal to ${builder.name}.` });
+    return [{ key: `${keyPrefix}t1`, title: truncate(goal, 120), assignee: builder.name, mode: builder.mode === 'read' ? 'read' : 'write', dependsOn: [], prompt: `${goal}\n\nNotes from the lead:\n${truncate(output, 3000)}` }];
+  };
+  let plan = toPlan(planned.output);
+  const planText = (p) => p.map((t) => `${t.key} → ${t.assignee}${t.model ? ` on ${t.model}` : ''}${t.dependsOn.length ? ` after ${t.dependsOn.join(',')}` : ''} (${t.mode}): ${t.title}`).join('\n');
+  const announce = (p) => send(root, { from: lead.name, to: '*', kind: 'plan', text: `Plan, ${p.length} task(s): ${p.map((t) => `${t.title} → ${t.assignee}`).join(' · ')}\n\n${planText(p)}`, data: { run: runId } });
+  announce(plan);
+
+  // Plan approval (--approve-plan): nothing runs until the human approves the plan. A requested
+  // change goes back to the lead, which writes the plan again; a cancel ends the turn here.
+  if (top && approve) {
+    for (let changes = 0; ; changes++) {
+      const answer = await awaitPlanApproval(root, { runId, lead, plan, planText: planText(plan), emit });
+      if (answer.status === 'approved') break;
+      if (answer.status === 'cancelled' || changes >= 5) {
+        const why = answer.status === 'cancelled' ? `The plan was not approved${answer.text ? `: ${answer.text}` : ''}. Nothing was run.` : 'The plan was changed five times without being approved. Nothing was run.';
+        return { status: 'cancelled', tasks: [], review: why, plan };
+      }
+      const re = await runLead('planning', 'revising the plan', `${planPrompt({ goal, lead, manifest, iso, skills: skillsIndex(root), memory: projectMemory(root) })}\n\n<your-previous-plan>\n${planText(plan)}\n</your-previous-plan>\n\nThe human reviewed that plan before anything ran and asked for this change:\n<plan-change>\n${answer.text}\n</plan-change>\n\nWrite the whole plan again with the change, in the same JSON format.`);
+      if (re.requeued) return { requeued: true, status: 'requeued', tasks: [], review: re.output || '', plan: null, steers: re.steers, requeuedSeqs: re.requeuedSeqs };
+      if (!re.ok) return { status: 'failed', tasks: [], review: `Lead ${lead.name} failed to revise the plan: ${re.error}`, plan };
+      plan = toPlan(re.output);
+      announce(plan);
+    }
   }
-  send(root, { from: lead.name, to: '*', kind: 'plan', text: `Plan, ${plan.length} task(s): ${plan.map((t) => `${t.title} → ${t.assignee}`).join(' · ')}\n\n${plan.map((t) => `${t.key} → ${t.assignee}${t.model ? ` on ${t.model}` : ''}${t.dependsOn.length ? ` after ${t.dependsOn.join(',')}` : ''} (${t.mode}): ${t.title}`).join('\n')}`, data: { run: runId } });
 
   if (top) updateRun(root, runId, (r) => { r.status = 'running'; });
   const all = [];
@@ -1134,6 +1235,38 @@ async function runTask(root, { t, byKey, lead, timeoutMs, manifest, runId, emit,
     }
     ({ ok, output, error, usage } = r);
     if (r.session) t.session = r.session; // so you can talk to it about this task afterwards
+    // Quality gates: a write task is done only when the gate commands pass where it worked. On a
+    // failure the member gets the output and fixes it (in its session where the CLI can resume).
+    const gates = t.mode === 'write' ? readState(root).runs?.[runId]?.gates || [] : [];
+    const where = wt ? wt.path : root;
+    for (let attempt = 0; ok && gates.length; attempt++) {
+      const g = await runGates(gates, where);
+      t.gate = g.ok ? { ok: true, attempts: attempt + 1 } : { ok: false, cmd: g.cmd, attempts: attempt + 1 };
+      if (g.ok) {
+        send(root, { from: 'headagent', to: '*', kind: 'status', text: `${t.busId} passed its gates (${gates.join(', ')}).`, data: { run: runId, task: t.busId, gate: 'pass' } });
+        break;
+      }
+      const failure = `The quality gate \`${g.cmd}\` failed (exit ${g.code ?? 'none'}) after your work:\n\n\`\`\`\n${g.output}\n\`\`\``;
+      if (attempt >= GATE_RETRIES()) {
+        ok = false;
+        error = `quality gate \`${g.cmd}\` failed${attempt ? ` after ${attempt} fix attempt(s)` : ''}`;
+        output = `${output || ''}\n\n[headagent] ${failure}`;
+        send(root, { from: 'headagent', to: lead.name, kind: 'status', text: `${t.busId} failed its gate \`${g.cmd}\`; the task counts as failed.`, data: { run: runId, task: t.busId, gate: 'fail' } });
+        break;
+      }
+      send(root, { from: 'headagent', to: node.name, kind: 'status', text: `${t.busId}: gate \`${g.cmd}\` failed; ${node.name} fixes it (${attempt + 1}/${GATE_RETRIES()}).`, data: { run: runId, task: t.busId, gate: 'retry' } });
+      const runner = (() => { try { return getRunner(node.agent, manifest); } catch { return null; } })();
+      const resume = runner?.resumable && t.session ? t.session : undefined;
+      const fix = `${failure}\n\nFix the cause (not the gate), make sure \`${g.cmd}\` passes, then report again as before.`;
+      const again = await steerableRun(root, { runId, node, sink, emit, task: t, sync }, resume ? fix : `${memberPrompt({ task: t, node: { ...node, model }, lead, depResults, messages: msgs, isolated: Boolean(wt), skills: skillsIndex(root, node.agent), memory: projectMemory(root) })}\n\n${fix}`, {
+        cwd: where, busRoot: root, mode: t.mode, timeoutMs, manifest, from: lead.name, model, name: node.name, resume,
+      });
+      if (again.session) t.session = again.session;
+      if (again.requeued) { ok = false; error = 'a revision was asked for while it fixed the gate; the lead hands it out again'; break; }
+      if (again.usage) usage = { ...(usage || {}), costUsd: (usage?.costUsd || 0) + (again.usage.costUsd || 0), inputTokens: (usage?.inputTokens || 0) + (again.usage.inputTokens || 0), outputTokens: (usage?.outputTokens || 0) + (again.usage.outputTokens || 0) };
+      ({ ok, error } = again);
+      if (again.output) output = again.output;
+    }
     if (base) {
       try {
         const d = diffSince(root, base);

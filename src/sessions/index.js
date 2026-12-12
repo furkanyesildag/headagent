@@ -1,4 +1,6 @@
-import { existsSync, statSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, realpathSync, statSync } from 'node:fs';
+import { resolve } from 'node:path';
 import * as claude from './claude.js';
 import * as antigravity from './antigravity.js';
 import * as codex from './codex.js';
@@ -22,10 +24,29 @@ export function sniffAgent(path) {
 }
 
 /** All known sessions for `cwd` across agents, newest first. */
+/**
+ * The repository a folder belongs to: its git root, or the folder itself outside git. A session
+ * started in a folder above the repository is never counted as the repository's.
+ */
+export function projectRoot(cwd) {
+  try {
+    const top = execFileSync('git', ['-C', cwd, 'rev-parse', '--show-toplevel'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000 }).trim();
+    if (!top) return cwd;
+    // git prints the real path; keep the caller's spelling when it is the same folder (a symlinked /tmp, say).
+    const real = (p) => { try { return realpathSync(p); } catch { return resolve(p); } };
+    return real(top) === real(cwd) ? cwd : resolve(top);
+  } catch { return cwd; }
+}
+
+/** Sessions for this folder and, from a subfolder of a repository, for the repository root too. */
 export function listSessions(cwd, { agent, all = false } = {}) {
   const ids = agent && agent !== 'auto' ? [agent] : Object.keys(AGENTS);
   for (const id of ids) if (!AGENTS[id]) throw new Error(`Unknown agent "${id}". Known: ${Object.keys(AGENTS).join(', ')}`);
-  return ids.flatMap((id) => AGENTS[id].findSessions(cwd, { all })).sort((a, b) => b.updatedAt - a.updatedAt);
+  const dirs = all ? [cwd] : [...new Set([cwd, projectRoot(cwd)])];
+  const seen = new Set();
+  return dirs.flatMap((d) => ids.flatMap((id) => AGENTS[id].findSessions(d, { all })))
+    .filter((s) => !seen.has(s.path) && seen.add(s.path))
+    .sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
 /**

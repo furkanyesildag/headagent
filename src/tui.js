@@ -106,6 +106,14 @@ const stepStyle = (T, st) => (st.startsWith('✉') ? T.accent(st) : st.startsWit
 const BUSY = new Set(['working', 'planning', 'reviewing']);
 
 /** Whom `m` would message for this pick: a member on a running task, or a lead / auditor at work. Else null. */
+/** A live run whose lead waits for you to approve its plan: { lead }, else null. */
+export function approvalTarget(snap) {
+  const run = snap?.run;
+  if (!run || run.ended || snap.demo || run.planApproval?.status !== 'pending') return null;
+  const lead = Object.entries(run.nodes || {}).find(([, n]) => n.depth === 0 && !n.auditor)?.[0] || 'lead';
+  return { lead };
+}
+
 export function steerTarget(snap, sel) {
   const run = snap?.run;
   if (!run || run.ended || !sel || snap.demo) return null;
@@ -161,7 +169,8 @@ export function followUpTarget(snap) {
 
 /** The one-line message input that replaces the key bar while you write to an agent. */
 function composeBar(T, compose, W) {
-  const head = compose.followUp ? ` ${T.accent('↻')} ${T.muted('ask')} ${T.bold(compose.to)} ${T.muted('for changes')} ${T.accent('›')} `
+  const head = compose.planChange ? ` ${T.accent('↻')} ${T.muted('change the plan of')} ${T.bold(compose.to)} ${T.accent('›')} `
+    : compose.followUp ? ` ${T.accent('↻')} ${T.muted('ask')} ${T.bold(compose.to)} ${T.muted('for changes')} ${T.accent('›')} `
     : ` ${T.accent(compose.revise ? '↺' : '✉')} ${T.muted(compose.revise ? 'revise' : compose.chat ? 'talk to' : 'to')} ${T.bold(compose.to)}${compose.task ? T.muted(` ${compose.chat ? 'about' : 'on'} ${compose.task}`) : ''} ${T.accent('›')} `;
   const keys = `${T.accent(T.bold('⏎'))} ${T.muted('send')}${T.faint('  ·  ')}${T.accent(T.bold('esc'))} ${T.muted('cancel')} `;
   const room = Math.max(8, W - vlen(head) - vlen(keys) - 2);
@@ -322,15 +331,17 @@ export function renderDashboard(snap, { width = 100, height = 34, color = true, 
   const canRevise = interactive && steer && reviseTarget(snap, sel);
   const canChat = interactive && steer && chatTarget(snap, sel);
   const canFollow = interactive && steer && followUpTarget(snap);
+  const canApprove = interactive && steer && approvalTarget(snap);
   const keys = interactive && run
-    ? [['↑↓', 'select'], ['⏎', 'open'], ...(canSteer ? [['m', 'message']] : []), ...(canRevise ? [['r', 'revise']] : []), ...(canFollow ? [['c', 'continue']] : []), ...(canChat ? [['m', `talk to ${canChat.to}`]] : []), ...(run.brief ? [['b', 'brief']] : []), ['q', quitLabel]]
+    ? [...(canApprove ? [['a', 'approve plan'], ['e', 'change it']] : []), ['↑↓', 'select'], ['⏎', 'open'], ...(canSteer ? [['m', 'message']] : []), ...(canRevise ? [['r', 'revise']] : []), ...(canFollow ? [['c', 'continue']] : []), ...(canChat ? [['m', `talk to ${canChat.to}`]] : []), ...(run.brief ? [['b', 'brief']] : []), ['q', quitLabel]]
     : [['q', 'quit'], ...(run ? [] : [['headagent', 'start a team']])];
-  const bar = compose ? composeBar(T, compose, W) : keyBar(T, keys, notice || endMsg || (run ? T.faint(run.ended ? 'report in .headagent/runs/' : 'headagent log -f for every message') : ''), W);
+  const waiting = run?.planApproval?.status === 'pending' && !run.ended ? T.yellow(`The lead's plan (${run.planApproval.tasks} task(s), in Messages) waits for your OK.`) : '';
+  const bar = compose ? composeBar(T, compose, W) : keyBar(T, keys, notice || waiting || endMsg || (run ? T.faint(run.ended ? 'report in .headagent/runs/' : 'headagent log -f for every message') : ''), W);
   return [header, ...body.slice(0, bodyH), bar].map((l) => cut(l, W)).join('\n');
 }
 
 /** Keys in the live dashboard → next view state. Pure, for tests. */
-export function dashKey(state, key, count, tabs = 1, target = null, revise = null, chat = null, follow = null) {
+export function dashKey(state, key, count, tabs = 1, target = null, revise = null, chat = null, follow = null, approval = null) {
   const s = { tab: 0, ...state };
   delete s.send;
   // Writing a message to an agent (m) or a revision (r): the keys are text until Enter sends it or Esc cancels.
@@ -348,11 +359,14 @@ export function dashKey(state, key, count, tabs = 1, target = null, revise = nul
     }
     if (!submit) return { ...s, compose: { ...s.compose, text } };
     const msg = text.trim();
-    return msg ? { ...s, compose: null, send: { to: s.compose.to, task: s.compose.task, text: msg, ...(s.compose.revise ? { revise: true } : {}), ...(s.compose.chat ? { chat: true } : {}), ...(s.compose.followUp ? { followUp: true } : {}) } } : { ...s, compose: null };
+    return msg ? { ...s, compose: null, send: { to: s.compose.to, task: s.compose.task, text: msg, ...(s.compose.revise ? { revise: true } : {}), ...(s.compose.chat ? { chat: true } : {}), ...(s.compose.followUp ? { followUp: true } : {}), ...(s.compose.planChange ? { planChange: true } : {}) } } : { ...s, compose: null };
   }
   const up = key === '\u001b[A' || key === 'k';
   const down = key === '\u001b[B' || key === 'j';
   if (key === 'q' || key === '\u0003') return { ...s, quit: true };
+  // A plan waiting for approval: a approves it, e writes the change the lead should make.
+  if (approval && key === 'a') return { ...s, send: { approve: true } };
+  if (approval && key === 'e') return { ...s, compose: { to: approval.lead, text: '', planChange: true } };
   if (key === 'm' && target) return { ...s, compose: { to: target.to, task: target.task || null, text: '' } };
   if (key === 'r' && revise) return { ...s, compose: { to: revise.to, task: revise.task || null, text: '', revise: true } };
   if (key === 'm' && chat && s.view !== 'text') return { ...s, compose: { to: chat.to, task: chat.task || null, text: '', chat: true } };
@@ -554,8 +568,16 @@ export async function liveDashboard(getSnap, { interval = 250, signal, done, out
     const revise = steer && current?.root && ui.view !== 'brief' ? reviseTarget(current, sel) : null;
     const chat = steer && current?.root ? (ui.view === 'text' && ui.page?.to ? { to: ui.page.to, chat: true } : ui.view !== 'brief' ? chatTarget(current, sel) : null) : null;
     const follow = steer && current?.root && ui.view === 'main' ? followUpTarget(current) : null;
-    ui = dashKey(ui, String(k), current ? selectables(current).length : 0, detailTabs(sel, ui.view).length, target, revise, chat, follow);
-    if (ui.send?.followUp) {
+    const approval = steer && current?.root ? approvalTarget(current) : null;
+    ui = dashKey(ui, String(k), current ? selectables(current).length : 0, detailTabs(sel, ui.view).length, target, revise, chat, follow, approval);
+    if (ui.send?.approve || ui.send?.planChange) {
+      const { text, planChange } = ui.send;
+      import('./team.js').then(({ answerPlan }) => {
+        answerPlan(current.root, { runId: current.run?.id, ...(planChange ? { change: text } : { approve: true }), from });
+        notice = { text: planChange ? T.accent('↻ sent to the lead: it writes the plan again') : T.green('✓ plan approved: the team starts'), until: Date.now() + 6000 };
+      }).catch((e) => { notice = { text: T.red(e.message), until: Date.now() + 6000 }; }).finally(() => redraw());
+      delete ui.send;
+    } else if (ui.send?.followUp) {
       const { text } = ui.send;
       const runId = current.run?.id;
       notice = { text: T.accent('↻ asking the lead for changes: it plans them now, the team works here'), until: Date.now() + 8000 };

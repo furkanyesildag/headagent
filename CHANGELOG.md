@@ -4,6 +4,13 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+- **Plan approval:** `headagent team --approve-plan` (or "I approve the plan" in the app's run form) holds the team until you approve the lead's plan. On the dashboard `a` approves it and `e` sends the lead a change, after which it writes the plan again. `headagent approve` (`--change "…"`, `--cancel`, `--run <id>`) does the same from another terminal; without a dashboard the plan is printed and Enter approves it. A cancelled plan ends the turn as `cancelled`, with nothing run and no audit. New in code: `answerPlan()`.
+- **Quality gates:** `--gate "npm test"`, `"gates": [...]` in `.headagent/headagent.json`, or `gates` in the `headagent_team` MCP tool. Every writing task must pass the gate commands where it worked: in its worktree, before the merge, or in the main tree. A failure goes back to the member with the output, in the same session when its CLI can resume it, `HEADAGENT_GATE_RETRIES` times (default 1); after that the task fails with the gate's output. The bus shows each pass, retry and failure. The schema and spec document `gates`.
+
+### Fixed
+- `headagent handoff`, `resume`, `switch` and `handoffs` run from a subfolder of a repository now find the sessions started at the repository root and keep handoffs in the root's `.headagent/`; they used to look only at the exact folder and write a stray `.headagent/` there. A session started in a folder above the repository still never counts as the repository's.
+
 ## [0.8.0] - 2026-12-12
 
 ### Added

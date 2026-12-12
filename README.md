@@ -198,6 +198,10 @@ How a run goes:
 4. **Audit (optional).** With `--audit codex@gpt-6-luna` (or `--audit auto`, which picks a different vendor than the lead), an independent auditor reviews the goal, the members' reports, the real diff and the lead's sign-off. If it answers `CHANGES`, its findings go back to the lead, which plans and runs follow-ups. Then the auditor checks again, up to `--audit-rounds` times (default 1). If it still disagrees, the run ends as `audit-rejected` and the findings are in the report.
 5. **Report.** You get a full report in `.headagent/runs/`, with cost per agent where the CLI reports it (Claude Code) and tokens for the others.
 
+**Approve the plan first.** With `--approve-plan` (or "I approve the plan" in the app's run form), nobody works until you approve the lead's plan. Press `a` on the dashboard to approve or `e` to tell the lead what to change, and it writes the plan again. From another terminal, use `headagent approve` (or `--change "…"`, or `--cancel`). Without a dashboard, the plan is printed and Enter approves it.
+
+**Quality gates.** `--gate "npm test"`, or `"gates": ["npm test", "npm run lint"]` in `.headagent/headagent.json`, makes every writing task pass those commands where it worked: in its worktree before the merge, or in the main tree. If a gate fails, the member gets the output and fixes the code. If it still fails (`HEADAGENT_GATE_RETRIES`, default 1), the task fails, and the lead sees why. Read tasks are not gated.
+
 **Cap the cost.** `--budget 5` (or `budget_usd` in the MCP tool) stops a run from starting new tasks once it has cost $5. Running tasks finish, the rest are skipped with the reason, and the lead reviews what got done. The cap counts the costs the CLIs report (Claude Code, OpenCode, Gemini CLI); CLIs that only report tokens are not counted. `headagent continue "…" --budget 10` raises the cap for the next turn.
 
 Keep your org in `.headagent/headagent.json` and run it with `headagent team "<goal>"` (or `--team <name>`):

@@ -122,3 +122,19 @@ test('runTeam records each task\'s instructions, result and a raw output log', a
   assert.match(readFileSync(log, 'utf8'), /beta did it/);
   assert.ok(run.nodes.lead.log, 'the lead\'s planning and review are logged too');
 });
+
+test('dashboard: a plan waiting for approval — a approves, e writes a change for the lead', async () => {
+  const { approvalTarget } = await import('../src/tui.js');
+  const run = { id: 'r1', nodes: { auditor: { depth: 0, auditor: true }, lead: { depth: 0 }, beta: { depth: 1 } }, planApproval: { status: 'pending', tasks: 2 } };
+  assert.deepEqual(approvalTarget({ run }), { lead: 'lead' });
+  assert.equal(approvalTarget({ run: { ...run, planApproval: { status: 'approved' } } }), null);
+  assert.equal(approvalTarget({ run, demo: true }), null);
+  const base = { view: 'main', selected: -1, scroll: 0 };
+  assert.deepEqual(dashKey(base, 'a', 0, 1, null, null, null, null, { lead: 'lead' }).send, { approve: true });
+  assert.equal(dashKey(base, 'a', 0).send, undefined, 'no plan waiting: a does nothing');
+  let s = dashKey(base, 'e', 0, 1, null, null, null, null, { lead: 'lead' });
+  assert.equal(s.compose.planChange, true);
+  for (const ch of 'two tasks') s = dashKey(s, ch, 0);
+  s = dashKey(s, '\r', 0);
+  assert.deepEqual({ ...s.send, task: s.send.task ?? null }, { to: 'lead', task: null, text: 'two tasks', planChange: true });
+});
