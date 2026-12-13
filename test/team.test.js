@@ -337,3 +337,62 @@ test('budget: once the run has cost its cap, no new task starts and the rest are
   assert.equal(rec.budgetUsd, 0.025);
   assert.ok(readLog(root).some((m) => /Budget reached/.test(m.text)));
 });
+
+test('plan approval: nothing runs until the human approves; a change goes back to the lead; cancel stops', async () => {
+  const { answerPlan } = await import('../src/team.js');
+  const { readState } = await import('../src/bus.js');
+  const prevPoll = process.env.HEADAGENT_STEER_POLL_MS;
+  process.env.HEADAGENT_STEER_POLL_MS = '30';
+  const pending = async (root) => { for (;;) { const r = Object.values(readState(root).runs || {})[0]; if (r?.planApproval?.status === 'pending') return r; await new Promise((x) => setTimeout(x, 20)); } };
+  try {
+    const { root, put, calls } = repo(['alpha', 'beta']);
+    put('plan.json', { tasks: [{ id: 't1', title: 'First plan', assignee: 'beta', mode: 'write' }] });
+    const job = runTeam(root, { goal: 'Ship it', team: normalizeTeam({ lead: 'alpha', members: ['beta'] }), rounds: 0, approvePlan: true });
+    let run = await pending(root);
+    assert.equal(run.status, 'awaiting-approval');
+    assert.match(run.planApproval.plan, /First plan/);
+    assert.ok(!calls().some((c) => c[1] === 'beta'), 'no member runs before approval');
+    put('plan.json', { tasks: [{ id: 't1', title: 'Second plan', assignee: 'beta', mode: 'write' }] });
+    answerPlan(root, { change: 'split it differently' });
+    run = await pending(root);
+    assert.match(run.planApproval.plan, /Second plan/, 'the lead wrote the plan again');
+    assert.throws(() => answerPlan(root, {}), /Approve, cancel, or say what to change/);
+    answerPlan(root, { approve: true });
+    const res = await job;
+    assert.deepEqual(res.tasks.map((t) => [t.title, t.status]), [['Second plan', 'done']]);
+    assert.throws(() => answerPlan(root, { approve: true }), /No plan is waiting/);
+
+    const two = repo(['alpha', 'beta']);
+    two.put('plan.json', { tasks: [{ id: 't1', title: 'Never', assignee: 'beta', mode: 'write' }] });
+    const job2 = runTeam(two.root, { goal: 'Maybe', team: normalizeTeam({ lead: 'alpha', members: ['beta'], auditor: 'beta' }), rounds: 0, approvePlan: true });
+    await pending(two.root);
+    answerPlan(two.root, { cancel: true });
+    const res2 = await job2;
+    assert.equal(res2.status, 'cancelled');
+    assert.equal(res2.tasks.length, 0);
+    assert.ok(!res2.audit, 'a cancelled plan is not audited');
+    assert.ok(!two.calls().some((c) => c[1] === 'beta'));
+  } finally {
+    if (prevPoll === undefined) delete process.env.HEADAGENT_STEER_POLL_MS; else process.env.HEADAGENT_STEER_POLL_MS = prevPoll;
+  }
+});
+
+test('quality gates: a failing gate goes back to the member once; still failing, the task fails', async () => {
+  const { root, put, calls } = repo(['alpha', 'beta']);
+  // Fails the first time it runs, passes after: the member's fix "worked".
+  writeFileSync(join(root, 'gate.js'), "const fs=require('fs');const f=__dirname+'/.gate-count';const n=fs.existsSync(f)?+fs.readFileSync(f,'utf8'):0;fs.writeFileSync(f,String(n+1));if(n<1){console.error('1 test failed: add()');process.exit(1)}");
+  put('plan.json', { tasks: [{ id: 't1', title: 'Change', assignee: 'beta', mode: 'write' }] });
+  const res = await runTeam(root, { goal: 'Gated', team: normalizeTeam({ lead: 'alpha', members: ['beta'] }), rounds: 0, gates: 'node gate.js' });
+  assert.equal(res.tasks[0].status, 'done');
+  assert.deepEqual(res.tasks[0].gate, { ok: true, attempts: 2 });
+  assert.equal(calls().filter((c) => c[1] === 'beta').length, 2, 'the member ran again to fix it');
+  assert.ok(readLog(root).some((m) => /gate `node gate\.js` failed; beta fixes it/.test(m.text)));
+
+  const bad = repo(['alpha', 'beta']);
+  bad.put('plan.json', { tasks: [{ id: 't1', title: 'Change', assignee: 'beta', mode: 'write' }, { id: 'r1', title: 'Look', assignee: 'beta', mode: 'read', dependsOn: [] }] });
+  const res2 = await runTeam(bad.root, { goal: 'Gated', team: normalizeTeam({ lead: 'alpha', members: ['beta'] }), rounds: 0, gates: ['node -e "process.exit(3)"'] });
+  const byKey = Object.fromEntries(res2.tasks.map((t) => [t.key, t]));
+  assert.equal(byKey.t1.status, 'failed');
+  assert.match(byKey.t1.error, /quality gate `node -e "process.exit\(3\)"` failed after 1 fix attempt/);
+  assert.equal(byKey.r1.status, 'done', 'read tasks are not gated');
+});

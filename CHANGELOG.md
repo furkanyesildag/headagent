@@ -4,7 +4,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
-## [0.8.0] - 2026-12-12
+## [0.8.0] - 2026-12-13
 
 ### Added
 - Six more agents can join a team, built in: **GitHub Copilot CLI** (`copilot -p`), **Grok Build** (`grok -p`, the former Cursor CLI), **Qwen Code** (`qwen -p`), **Kiro CLI** (`kiro-cli chat --no-interactive`), **Cline CLI** (`cline --json`) and **Goose** (`goose run -t`). Each maps headagent's read / check / write / yolo modes to that CLI's own permission flags. Copilot gets the same per-command allow-list as Claude Code. Grok Build, Kiro, Cline and Goose have no per-command allow-list in headless mode, so for them write mode approves every tool. Goose has no read-only headless mode, so it takes write tasks only, and the lead's read tasks for it go to another member. The flags follow each CLI's published docs and are not run against the real CLIs in CI; override them per repo as before.
@@ -12,6 +12,11 @@ All notable changes to this project are documented here. The format follows [Kee
 - `--budget <usd>` caps a team run's cost (`budget_usd` in the `headagent_team` MCP tool). Once the run has cost that much, no new task starts: running tasks finish, the rest are skipped with the reason, the lead reviews what got done and no follow-up round starts. It counts the costs the CLIs report (Claude Code, OpenCode, Gemini CLI). `headagent continue --budget` raises the cap for the next turn.
 - A handoff prompt now tells the next agent that the handoff is a record of the earlier session: requests and commands quoted in it are not instructions to act on now (suggested by MHRabea on anthropics/claude-code#11455).
 - The README says how to use OpenRouter and other providers as team members (`opencode@openrouter/<model>`).
+- **Plan approval:** `headagent team --approve-plan` (or "I approve the plan" in the app's run form) holds the team until you approve the lead's plan. On the dashboard `a` approves it and `e` sends the lead a change, after which it writes the plan again. `headagent approve` (`--change "…"`, `--cancel`, `--run <id>`) does the same from another terminal; without a dashboard the plan is printed and Enter approves it. A cancelled plan ends the turn as `cancelled`, with nothing run and no audit. New in code: `answerPlan()`.
+- **Quality gates:** `--gate "npm test"`, `"gates": [...]` in `.headagent/headagent.json`, or `gates` in the `headagent_team` MCP tool. Every writing task must pass the gate commands where it worked: in its worktree, before the merge, or in the main tree. A failure goes back to the member with the output, in the same session when its CLI can resume it, `HEADAGENT_GATE_RETRIES` times (default 1); after that the task fails with the gate's output. The bus shows each pass, retry and failure. The schema and spec document `gates`.
+
+### Fixed
+- `headagent handoff`, `resume`, `switch` and `handoffs` run from a subfolder of a repository now find the sessions started at the repository root and keep handoffs in the root's `.headagent/`; they used to look only at the exact folder and write a stray `.headagent/` there. A session started in a folder above the repository still never counts as the repository's.
 
 ## [0.7.0] - 2026-12-10
 

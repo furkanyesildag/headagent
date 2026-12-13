@@ -57,3 +57,35 @@ test('sniffAgent tells transcripts apart by content, not filename', async () => 
   assert.equal(sniffAgent(fx('codex-rollout.jsonl')), 'codex');
   assert.equal(sniffAgent(fx('claude-session.jsonl')), 'claude');
 });
+
+test('sessions: from a subfolder of a repo, the repo root\'s sessions count; a parent folder\'s never do', async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, realpathSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { execFileSync } = await import('node:child_process');
+  const { listSessions, projectRoot } = await import('../src/sessions/index.js');
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'headagent-root-')));
+  const repo = join(base, 'repo');
+  const sub = join(repo, 'src');
+  mkdirSync(sub, { recursive: true });
+  execFileSync('git', ['init', '-q', repo]);
+  const home = join(base, 'claude-home');
+  const session = (dir, id) => {
+    const d = join(home, 'projects', dir.replace(/[^A-Za-z0-9]/g, '-'));
+    mkdirSync(d, { recursive: true });
+    writeFileSync(join(d, `${id}.jsonl`), `${JSON.stringify({ cwd: dir, sessionId: id, type: 'user', message: { role: 'user', content: 'hi' } })}\n`);
+  };
+  session(repo, 'at-root');
+  session(base, 'in-parent');
+  const prev = process.env.CLAUDE_CONFIG_DIR;
+  process.env.CLAUDE_CONFIG_DIR = home;
+  try {
+    assert.equal(projectRoot(sub), repo);
+    assert.equal(projectRoot(repo), repo);
+    assert.equal(projectRoot(base), base, 'outside git: the folder itself');
+    assert.deepEqual(listSessions(sub, { agent: 'claude' }).map((s) => s.id), ['at-root']);
+    assert.deepEqual(listSessions(repo, { agent: 'claude' }).map((s) => s.id), ['at-root'], 'the parent folder\'s session is not the repo\'s');
+  } finally {
+    if (prev === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = prev;
+  }
+});

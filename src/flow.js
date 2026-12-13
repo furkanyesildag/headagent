@@ -125,7 +125,7 @@ export function newRunScreen(app) {
     // A member's models: the first is its default; with more than one, the lead picks per task.
     members: Object.fromEntries(agents.map((a) => [a.id, { on: a.id !== leadId && saved.includes(a), model: undefined, models: Array.isArray(cfg.models?.[a.id]) ? [...cfg.models[a.id]] : [], role: '' }])),
     audit: { kind: 'auto', agent: null, model: null },
-    worktrees: true, grill: true, after: 'ask',
+    worktrees: true, grill: true, approve: false, after: 'ask',
     git: isGitRepo(app.cwd), error: '',
   };
   // Nobody else saved? Then the lead's own CLI builds too (on its default model), until you pick others.
@@ -161,7 +161,7 @@ export function newRunScreen(app) {
     if (i === 1) return `${vend(T, st.lead.agent, agents.find((a) => a.id === st.lead.agent)?.label || '')}${st.lead.model ? T.muted(` · ${st.lead.model}`) : ''}`;
     if (i === 2) { const on = agents.filter((a) => st.members[a.id].on); return on.length ? on.map((a) => `${vend(T, a.id, a.label.split(' ')[0])}${st.members[a.id].models.length > 1 ? T.muted(` (${st.members[a.id].models.length} models)`) : ''}`).join(T.faint(', ')) : T.red('nobody yet'); }
     if (i === 3) return st.audit.kind === 'none' ? T.muted('none') : st.audit.kind === 'auto' ? T.muted('another vendor') : vend(T, st.audit.agent, agents.find((a) => a.id === st.audit.agent)?.label || '');
-    if (i === 4) return T.muted([st.worktrees && st.git && writers() > 1 ? 'worktrees' : '', st.grill ? 'questions first' : '', AFTER.find(([k]) => k === st.after)[1]].filter(Boolean).join(' · '));
+    if (i === 4) return T.muted([st.worktrees && st.git && writers() > 1 ? 'worktrees' : '', st.grill ? 'questions first' : '', st.approve ? 'I approve the plan' : '', AFTER.find(([k]) => k === st.after)[1]].filter(Boolean).join(' · '));
     return '';
   };
   const stepOk = (i) => (i === 0 ? Boolean(st.goal.value.trim()) : i === 2 ? writers() > 0 : true);
@@ -175,7 +175,7 @@ export function newRunScreen(app) {
   // The models a member can pick from: the ones its CLI lists, plus any saved earlier that it no longer lists.
   const pickList = (id) => [...new Set([...(st.models?.[id] || []).map((m) => m.id), ...st.members[id].models])];
   const optRows = () => [
-    ...(st.git && writers() > 1 ? ['worktrees'] : []), 'grill', 'after', 'skills',
+    ...(st.git && writers() > 1 ? ['worktrees'] : []), 'grill', 'approve', 'after', 'skills',
   ];
 
   const screen = {
@@ -266,6 +266,7 @@ export function newRunScreen(app) {
           const r = rows[st.row];
           if (r === 'worktrees') st.worktrees = !st.worktrees;
           if (r === 'grill') st.grill = !st.grill;
+          if (r === 'approve') st.approve = !st.approve;
           if (r === 'after') st.after = cycle(AFTER.map(([k]) => k), st.after, lr || 1);
           if (r === 'skills' && key === ' ') a.push(skillsScreen(a));
         } else if (key === '\r' && rows[st.row] === 'skills') a.push(skillsScreen(a));
@@ -282,7 +283,7 @@ export function newRunScreen(app) {
         if (key === '\r') {
           const team = buildTeam();
           if (!team) { st.error = 'Pick at least one member.'; return true; }
-          const params = { goal: st.goal.value.trim(), team, worktrees: st.worktrees && st.git && writers() > 1, after: st.after };
+          const params = { goal: st.goal.value.trim(), team, worktrees: st.worktrees && st.git && writers() > 1, approvePlan: st.approve, after: st.after };
           if (st.grill) a.push(interviewScreen(a, params));
           else startRun(a, params);
           return true;
@@ -391,6 +392,7 @@ export function newRunScreen(app) {
       for (const r of rows) {
         if (r === 'worktrees') lines.push(`${st.worktrees ? T.green('◉') : T.faint('○')} ${T.bold('Writers work at the same time')}  ${T.muted('each in its own git worktree; changes merge back')}`);
         if (r === 'grill') lines.push(`${st.grill ? T.green('◉') : T.faint('○')} ${T.bold('The lead asks me first')}  ${T.muted('decisions only, each with its recommended answer')}`);
+        if (r === 'approve') lines.push(`${st.approve ? T.green('◉') : T.faint('○')} ${T.bold('I approve the plan before anyone works')}  ${T.muted('a approves it on the dashboard, e asks the lead for a change')}`);
         if (r === 'after') lines.push(`${T.accent('▸')} ${T.bold('When it is done')}  ${chooser(T, AFTER.find(([k]) => k === st.after)[1], st.row === rows.indexOf('after'))}`);
         if (r === 'skills') { const on = projectSkills(a.cwd); lines.push(`${T.accent('▸')} ${T.bold('Skills')}  ${on.length ? T.green(`${on.length} on`) : T.muted('none on')} ${T.muted(on.length ? cut(on.map((x) => x.name).join(', '), Math.max(10, w - 30)) : 'the lead can point members at them')}  ${T.faint('enter')}`); }
       }
@@ -410,7 +412,7 @@ export function newRunScreen(app) {
         ...team.members.filter((m) => m.models).flatMap((m) => wrap(`${m.name}: ${m.models.map((x, i) => `${x}${i ? '' : ' (default)'}`).join(' · ')}`, w - 2).map((l, i) => `${i ? '  ' : T.faint('· ')}${T.muted(l)}`)),
         '',
       ] : []),
-      `${T.muted('worktrees')} ${st.worktrees && st.git && writers() > 1 ? T.green('on') : 'off'}   ${T.muted('questions first')} ${st.grill ? T.green('yes') : 'no'}   ${T.muted('when done')} ${AFTER.find(([k]) => k === st.after)[1]}`,
+      `${T.muted('worktrees')} ${st.worktrees && st.git && writers() > 1 ? T.green('on') : 'off'}   ${T.muted('questions first')} ${st.grill ? T.green('yes') : 'no'}   ${T.muted('I approve the plan')} ${st.approve ? T.green('yes') : 'no'}   ${T.muted('when done')} ${AFTER.find(([k]) => k === st.after)[1]}`,
       '',
       `${T.accent('▶')} ${T.bold('Press enter to start')}${st.grill ? T.muted(' — the lead reads the repo and asks you first') : ''}`,
     ];
@@ -576,8 +578,8 @@ const watchRun = (app, getId, done, { stay = false } = {}) => app.suspend(async 
 }, { pauseAfter: false });
 
 /** Run the team on the live dashboard, then show the result screen in the app. */
-export function startRun(app, { goal, team, worktrees, brief = null, briefQa = [], briefUsage = null, leadSession = null, after = 'ask' }) {
-  const job = startJob(app, (onEvent) => runTeam(app.cwd, { goal, team, worktrees, brief, briefQa, briefUsage, leadSession, from: 'human', onEvent }));
+export function startRun(app, { goal, team, worktrees, approvePlan = false, brief = null, briefQa = [], briefUsage = null, leadSession = null, after = 'ask' }) {
+  const job = startJob(app, (onEvent) => runTeam(app.cwd, { goal, team, worktrees, approvePlan, brief, briefQa, briefUsage, leadSession, from: 'human', onEvent }));
   // Replace the form with the conversation (the run's menu behind it), then open the dashboard.
   while (app.stack.length > 1) app.stack.pop();
   const { ctl } = openConversation(app, { job, after, title: cut(goal, 40) });

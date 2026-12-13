@@ -99,6 +99,13 @@
           }
         }
       }
+    },
+    "gates": {
+      "type": "array",
+      "description": "Quality gates for `headagent team`: shell commands (e.g. \"npm test\") every writing task must pass where it worked. A failure goes back to the member to fix once (HEADAGENT_GATE_RETRIES), then the task fails. `--gate` overrides them for a run.",
+      "items": {
+        "type": "string"
+      }
     }
   },
   "additionalProperties": true,
