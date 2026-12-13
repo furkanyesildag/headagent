@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, realpathSync, statSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import * as claude from './claude.js';
 import * as antigravity from './antigravity.js';
 import * as codex from './codex.js';
@@ -32,9 +32,14 @@ export function projectRoot(cwd) {
   try {
     const top = execFileSync('git', ['-C', cwd, 'rev-parse', '--show-toplevel'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000 }).trim();
     if (!top) return cwd;
-    // git prints the real path; keep the caller's spelling when it is the same folder (a symlinked /tmp, say).
-    const real = (p) => { try { return realpathSync(p); } catch { return resolve(p); } };
-    return real(top) === real(cwd) ? cwd : resolve(top);
+    // git prints the real path (long names on Windows, /private/tmp on macOS); walk up from the
+    // caller's own spelling of the folder to the one that is the same place, and answer in that spelling.
+    const real = (p) => { try { return realpathSync.native(p); } catch { return resolve(p); } };
+    const want = real(top);
+    for (let d = resolve(cwd); ; d = dirname(d)) {
+      if (real(d) === want) return d === resolve(cwd) ? cwd : d;
+      if (dirname(d) === d) return resolve(top);
+    }
   } catch { return cwd; }
 }
 
