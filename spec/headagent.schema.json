@@ -100,6 +100,16 @@
         }
       }
     },
+    "screen": {
+      "type": "object",
+      "description": "The screen agent in this repo. Live mouse and keyboard input cannot be turned on here: only the user can, on their machine (headagent screen live on).",
+      "properties": {
+        "model": { "type": "string", "description": "Its default vision model, e.g. anthropic:claude-opus-5-5, ollama:qwen2.5vl, claude." },
+        "maxSteps": { "type": "integer", "minimum": 1, "description": "Most screenshots it looks at for one task (default 20)." },
+        "decider": { "type": "string", "description": "The small model for quick decisions (is this step risky? is the task really done?), e.g. anthropic:claude-haiku-5-5, local (rules, offline) or none." }
+      },
+      "additionalProperties": false
+    },
     "gates": {
       "type": "array",
       "description": "Quality gates for `headagent team`: shell commands (e.g. \"npm test\") every writing task must pass where it worked. A failure goes back to the member to fix once (HEADAGENT_GATE_RETRIES), then the task fails. `--gate` overrides them for a run.",

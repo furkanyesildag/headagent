@@ -10,6 +10,10 @@ import { spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, isAbsolute, join, resolve as resolvePath } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+/** headagent's own CLI: the screen agent runs as `node bin/headagent.js screen run`. */
+export const HEADAGENT_BIN = fileURLToPath(new URL('../bin/headagent.js', import.meta.url));
 
 export const MODES = {
   read: 'read-only: inspect and answer, do not modify files',
@@ -108,6 +112,10 @@ const ACTIVITY = {
     if (e.type === 'tool_use') return [toolStep(e.part?.tool, e.part?.state?.input)];
     if (e.type === 'text') return [say(e.part?.text)];
     return [];
+  },
+  screen(e) {
+    if (e.type !== 'screen.step') return [];
+    return [e.thought ? say(e.thought) : null, ...(e.actions || []).map((a) => `${e.live ? '' : '(dry run) '}${a}`)];
   },
   antigravity(e) {
     const s = e.step_update;
@@ -230,7 +238,9 @@ export const RUNNERS = {
       const perms = mode === 'yolo'
         ? ['--dangerously-bypass-approvals-and-sandbox']
         : ['--sandbox', mode === 'write' ? 'workspace-write' : 'read-only']; // check: commands run, the filesystem stays read-only
-      return ['exec', '--skip-git-repo-check', '--json', ...perms, ...modelFlag('--model', ctx.model), '--output-last-message', ctx.outFile, ...(ctx.resume ? ['resume', ctx.resume] : []), prompt];
+      // --image=<file> (with =, so the image list cannot swallow the prompt): screenshots for the screen agent's model.
+      const images = (ctx.images || []).map((f) => `--image=${f}`);
+      return ['exec', '--skip-git-repo-check', '--json', ...perms, ...modelFlag('--model', ctx.model), ...images, '--output-last-message', ctx.outFile, ...(ctx.resume ? ['resume', ctx.resume] : []), prompt];
     },
     parse(stdout, ctx) {
       // --json: JSONL events (thread.started, item.completed, turn.completed with usage, error / turn.failed)
@@ -387,6 +397,19 @@ export const RUNNERS = {
     parse: (stdout) => ({ output: plain(stdout) }),
     writeApprovesAll: true,
   },
+  // headagent's own screen agent: it looks at the screen and uses the mouse and keyboard (see src/screen/).
+  // The member's model names the vision model: screen@anthropic/claude-opus-5-5, screen@ollama/qwen2.5vl, screen@claude.
+  // read = look only; check / write = click and type; yolo = also what would otherwise wait for a human.
+  // Real input only when the human turned it on (headagent screen live on); otherwise it reports a dry run.
+  // optIn: never picked automatically for a team or a relay; name it as a member.
+  screen: {
+    label: 'Screen agent',
+    bin: process.execPath,
+    optIn: true,
+    brief: 'sees the screen and uses the mouse and keyboard (a running app, a web page in the browser); give it UI checks and UI steps with the URL or app, what to do and what to verify; it edits no files; mode "read" only looks, "write" lets it click and type',
+    args: (prompt, mode, ctx = {}) => [HEADAGENT_BIN, 'screen', 'run', '--json', '--mode', mode, ...modelFlag('--model', ctx.model), '--', prompt],
+    parse: parseGenericJson,
+  },
 };
 
 /** Terminal output without color codes. */
@@ -517,11 +540,15 @@ export function getRunner(agent, manifest = {}) {
   };
 }
 
-export function installedAgents(manifest = {}) {
+/**
+ * The agent CLIs and whether each is on PATH. Opt-in runners (the screen agent) are left out unless
+ * `all` is set, so automatic teams, relays and auditors never pick them.
+ */
+export function installedAgents(manifest = {}, { all = false } = {}) {
   const ids = [...new Set([...RUNNER_IDS, ...Object.keys(manifest.agents || {})])];
-  return ids.map((id) => {
+  return ids.filter((id) => all || !RUNNERS[id]?.optIn || manifest.agents?.[id]?.command).map((id) => {
     const r = getRunner(id, manifest);
-    return { id, label: r.label, bin: r.bin, installed: onPath(r.bin) };
+    return { id, label: r.label, bin: r.bin, installed: onPath(r.bin), ...(r.optIn ? { optIn: true } : {}) };
   });
 }
 
@@ -554,25 +581,27 @@ export function delegatePrompt({ task, agent, from, mode = 'read', role, context
  *   signal     an AbortSignal: stop the CLI (SIGTERM, then SIGKILL after 5s); the result has stopped: true
  * @returns {Promise<{agent, ok, output, exitCode, durationMs, stderr, session?, usage?, stopped?, error?}>}
  */
-export function runAgent(agent, prompt, { cwd = process.cwd(), mode = 'read', timeoutMs = 15 * 60_000, manifest = {}, from, onStart, model, name, busRoot, onOutput, onSession, resume, signal } = {}) {
+export function runAgent(agent, prompt, { cwd = process.cwd(), mode = 'read', timeoutMs = 15 * 60_000, manifest = {}, from, onStart, model, name, busRoot, onOutput, onSession, resume, signal, asTool = false, images } = {}) {
   const started = Date.now();
   const depth = currentDepth();
   const fail = (error) => Promise.resolve({ agent, ok: false, output: '', exitCode: null, durationMs: 0, stderr: '', error });
   if (!MODES[mode]) return fail(`Unknown mode "${mode}" (read | check | write | yolo)`);
-  if (depth >= MAX_DEPTH()) return fail(`Refusing to delegate: nesting depth ${depth} reached HEADAGENT_MAX_DEPTH=${MAX_DEPTH()} (prevents agents delegating to each other forever).`);
+  // asTool: the CLI is another agent's model (the screen agent's), not a delegated agent: no depth
+  // is spent on it, and it runs at the limit so it cannot delegate onwards.
+  if (!asTool && depth >= MAX_DEPTH()) return fail(`Refusing to delegate: nesting depth ${depth} reached HEADAGENT_MAX_DEPTH=${MAX_DEPTH()} (prevents agents delegating to each other forever).`);
   let runner;
   try { runner = getRunner(agent, manifest); } catch (e) { return fail(e.message); }
 
   if (runner.modes && !runner.modes.includes(mode)) return fail(`${runner.label} runs only in ${runner.modes.join(' or ')} mode here, not ${mode}: give it a writing task, or another agent the ${mode} work.`);
   if (resume && !runner.resumable) return fail(`${runner.label} cannot resume a session.`);
-  const ctx = { tmp: mkdtempSync(join(tmpdir(), 'headagent-run-')), model, resume, cwd };
+  const ctx = { tmp: mkdtempSync(join(tmpdir(), 'headagent-run-')), model, resume, cwd, images };
   const args = runner.args(prompt, mode, ctx);
   const bin = runner.binFor?.(ctx) || runner.bin;
   const env = {
     ...process.env,
     // Some CLIs (OpenCode) take the project directory from $PWD, not the process cwd.
     PWD: resolvePath(cwd),
-    HEADAGENT_DEPTH: String(depth + 1),
+    HEADAGENT_DEPTH: String(asTool ? Math.max(depth + 1, MAX_DEPTH()) : depth + 1),
     HEADAGENT_AGENT: name || agent,
     HEADAGENT_ROOT: busRoot || cwd, // a worktree member still talks to the main repo's bus
     ...(from ? { HEADAGENT_PARENT: from } : {}),

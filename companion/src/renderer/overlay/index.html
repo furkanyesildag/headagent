@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'">
+  <title>headagent overlay</title>
+  <link rel="stylesheet" href="../shared/base.css">
+  <link rel="stylesheet" href="overlay.css">
+  <script type="module" src="overlay.js"></script>
+</head>
+<body>
+  <canvas id="trail"></canvas>
+  <div id="pulses"></div>
+  <div id="companion" class="comp idle gone" aria-hidden="true">
+    <div class="rings"><i></i><i></i><i></i></div>
+    <div class="halo"></div>
+    <svg class="cursor" viewBox="0 0 30 30">
+      <defs>
+        <linearGradient id="shine" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" class="s0"/>
+          <stop offset="1" class="s1"/>
+        </linearGradient>
+      </defs>
+      <path class="body" d="M4 3 L25 13.2 L15.4 15.6 L11.2 25.6 Z"/>
+      <path class="shimmer" d="M4 3 L25 13.2 L15.4 15.6 L11.2 25.6 Z"/>
+    </svg>
+    <div class="caption" id="caption"></div>
+  </div>
+  <div id="pills"></div>
+</body>
+</html>

@@ -168,6 +168,7 @@ The Gemini CLI runner follows its official headless docs but hasn't been run for
 | **Kiro CLI** | `AGENTS.md` | inlined | — | `kiro-cli chat --no-interactive` | yes |
 | **Cline CLI** | `AGENTS.md` | inlined | — | `cline --json` | yes |
 | **Goose** | `AGENTS.md` | inlined | — | `goose run -t` (write tasks only) | yes |
+| **Screen agent** (built in) | — | — | — | `headagent screen` (sees the screen, uses mouse and keyboard; [below](#screen-agent-it-sees-and-clicks)) | — |
 | **Windsurf** | `.windsurf/rules/*.md` | `trigger` | — | — | yes |
 | Amp, Junie, Jules, Zed, Aider… | `AGENTS.md` | inlined | — | via [custom runner](#custom-runners) | yes |
 
@@ -250,6 +251,33 @@ headagent ship [--run <id>] [--pr]     # ship a finished run later
 Only the team's changes go into the commit. headagent snapshots your working tree when the run starts, so anything you had uncommitted before stays out of the commit (and stays uncommitted); if the team touched the same lines, it refuses instead of mixing them. The commit is yours (your git identity), and its message has the goal, the brief's acceptance criteria, who did what on which vendor and model, the lead's and the auditor's verdicts and the cost. In a terminal, after an approved run, headagent asks before it commits, and asks again before it pushes.
 
 `headagent team` shows the dashboard by itself when run in a terminal. Press `q` to hide it; the team keeps working. `headagent top` in a second terminal shows any activity on the bus, including agents coordinating each other over MCP. The lead can also be an agent you're chatting with: ask Claude Code to *"use headagent_team to have Codex build it and Gemini test it"*.
+
+## Screen agent: it sees and clicks
+
+Some things only show on a screen: the page your team just changed, a desktop app, a settings dialog. headagent has its own **screen agent** for those. It takes a screenshot, decides the next few clicks and keystrokes, does them, looks again, and reports what it did and what it saw. It works on Linux (X11 and Wayland), macOS and Windows, with any model that reads images.
+
+```bash
+headagent screen doctor                      # what this machine needs (xdotool on X11; nothing to install on macOS and Windows)
+headagent screen "open http://localhost:3000, log in as demo/demo and check the dashboard lists 3 projects"
+headagent screen live on                     # until you do this, every run is a dry run: it says what it would do
+```
+
+Put it on a team and the lead gives it the UI checks, after the code they check is written:
+
+```bash
+headagent team "add a dark mode toggle to settings" --members codex@gpt-5.5,ui=screen@anthropic/claude-opus-5-5
+```
+
+- **Any model that reads images.** `anthropic:claude-opus-5-5`, `openai:gpt-5.5`, `gemini:gemini-3-pro`, `openrouter:<model>`, a local `ollama:qwen2.5vl` (nothing leaves your machine), or `claude` / `codex` to go through the CLI you are already signed in to, with no API key. Screenshots are sized so the model takes them as they are, so its coordinates land where it meant.
+- **Safe by default.** Dry runs until *you* allow live input (`headagent screen live on`, `--live`, or `HEADAGENT_SCREEN_LIVE=1`); a repository's config cannot. Move the mouse and it stops and gives you the screen back. Sends, deletes, purchases, closing apps and destructive commands typed into a terminal wait for you (`yolo` mode excepted); locking the screen and Ctrl+Alt+Delete are never sent. `read` mode only looks. One screen task at a time.
+- **One app, in the background.** `--app slack` shows the model only that app (the rest of the screen is blacked out) and its buttons and fields from the accessibility tree, so it says `click #12` instead of guessing pixels. `--input background` acts through that tree, without your mouse: keep working while it does.
+- **Fast, and it checks its work.** Commands run as the model's lines stream in. A small second model (`anthropic:claude-haiku-5-5` next to Claude, or offline rules) asks "is this step risky?" before it runs and "is it really done?" on a fresh screenshot before the run stops. `headagent screen replay` shows where each step's time went.
+- **Talk to it.** `headagent screen --voice`: whisper.cpp on your machine, or OpenAI, Groq or Gemini.
+- **A companion app, and any client.** `headagent screen serve` runs it as a local HTTP + WebSocket server with a token ([protocol](spec/screen-protocol.md)). The optional desktop app in [`companion/`](companion/) is a client of it: push to talk, a cursor that shows where it is about to click, a pill that asks before risky steps, Esc twice to stop.
+- **From other agents.** Over MCP: `headagent_screen_look` returns a screenshot (and an app's elements), `headagent_screen_act` clicks and types through the same safety gate, `headagent_screen_task` hands over a whole task (`target_app`, `input`).
+- **Zero dependencies here too.** Screen capture and input go through what the OS has (`screencapture` and Quartz events on macOS, PowerShell and `user32` on Windows, `xdotool` or `ydotool` on Linux), and the PNG work is plain JavaScript.
+
+More: `headagent help screen`. The macOS and Windows drivers, accessibility trees and background input follow Apple's and Microsoft's documented APIs and are covered by tests of the scripts they generate, not yet by runs on real machines in CI.
 
 ## Conversations: pick up where you left off
 
@@ -468,6 +496,7 @@ Grok Build also reads Claude Code's `~/.claude.json` and `.cursor/mcp.json`. Kir
 | `headagent_agents` | see who's online and which CLIs can be delegated to |
 | `headagent_latest_handoff` · `headagent_read_session` · `headagent_write_handoff` | pick up / leave unfinished work |
 | `headagent_get_context` · `headagent_remember` | shared instructions and memory |
+| `headagent_screen_look` · `headagent_screen_act` · `headagent_screen_task` | see the screen, click and type through the safety gate, or hand a whole task to the screen agent |
 
 Resources: `headagent://context`, `headagent://handoff/latest`, `headagent://tasks`.
 
@@ -485,7 +514,8 @@ Resources: `headagent://context`, `headagent://handoff/latest`, `headagent://tas
 - Timeouts on every run (`--timeout`, default 15 min); runs are logged on the bus and in `.headagent/runs/`.
 - In a team, the lead and the auditor never edit files. The lead plans in `read` mode and reviews in `check` mode, and so does the auditor: they can run your tests and linters, so they don't have to take a member's "all tests pass" on trust. Read-only members only get read tasks, and only one task edits files at a time.
 - Handoffs redact API keys, tokens, DB passwords, JWTs and private keys, and stay git-ignored.
-- 100 % local: headagent makes **no network calls** and uses **no LLM** of its own. Agents run with your own logins.
+- 100 % local: headagent makes **no network calls** and uses **no LLM** of its own. Agents run with your own logins. The one exception is the [screen agent](#screen-agent-it-sees-and-clicks) when you give it an API model: then its screenshots go to that API. With `ollama:`, `lmstudio:` or `vllm:` they stay on your machine.
+- The screen agent's mouse and keyboard input is off until you turn it on on your machine; a repository cannot turn it on.
 
 ### Custom runners
 

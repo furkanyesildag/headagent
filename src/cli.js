@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { appendMemory, hasBundle, loadBundle, renderUnified } from './bundle.js';
 import { buildHandoff, listHandoffs, readHandoff, renderHandoff, resumePrompt, saveHandoff } from './handoff.js';
@@ -26,6 +26,7 @@ import { topic, TOPICS } from './guide.js';
 import { applyLook, PALETTE, theme } from './theme.js';
 import { hasRemote, isConversationFile, shipCount, shipRun, teamChanges, findRun } from './ship.js';
 import { isGitRepo } from './worktree.js';
+import { liveSetting, makeEngine, runScreen, screenAct, screenElements, screenLook, screenStatus, setDecider, setLive, setModel, setStt } from './screen/index.js';
 
 // Your look (color theme and line style) for every screen, before anything is drawn.
 try { applyLook(loadConfig()?.look); } catch { /* defaults */ }
@@ -80,6 +81,16 @@ const HELP = [
   row('headagent init · sync · check', 'import rules · write them out · fail if they drifted (CI)', '--force · --dry-run'),
   row('headagent import <file…> · remember "<fact>"', 'pull hand edits back · add to shared memory'),
   row('headagent context · targets', 'print the merged context · list supported agents'),
+  group('Screen agent', 'sees the screen, uses the mouse and keyboard; a team member too: --members screen@anthropic/claude-opus-5-5'),
+  row('headagent screen "<task>"', 'do something on the screen, or check a running app; a dry run until you allow live input', '--mode read|check|yolo · --model anthropic:claude-opus-5-5|ollama:qwen2.5vl|claude · --live · --steps 20'),
+  row('headagent screen live on|off', 'allow (or stop) real mouse and keyboard input, on this machine only'),
+  row('headagent screen look · act "<cmd>"', 'save a screenshot · run commands like "click 400 300" through the safety gate'),
+  row('headagent screen "<task>" --app mail --input background', 'work inside one app only: it sees only that app, and acts through its accessibility tree, without your mouse', '--display 1 · --decider anthropic:claude-haiku-5-5|local|none · --no-stream'),
+  row('headagent screen --voice', 'say the task (or --voice-file task.wav); speech to text by whisper.cpp, OpenAI, Groq or Gemini', '--seconds 8 · screen stt <vendor:model>'),
+  row('headagent screen serve', 'the brain server for the companion app and other clients (HTTP + WebSocket on 127.0.0.1)', '--port 8765 · --print-token'),
+  row('headagent screen apps · elements [--app x]', 'the windows on the screen · an app\'s buttons and fields, as the agent sees them'),
+  row('headagent screen replay [id] · traces · bench', 'how long each step of a past run took · the recorded runs · how fast capture and the model are here', 'bench --runs 5 --model none'),
+  row('headagent screen doctor', 'what this machine needs for the screen agent', 'model <vendor:model> · decider <vendor:model|local|none>'),
   group('Setup'),
   row('headagent onboard', 'check which agents are ready, pick your default agents and lead, connect them'),
   row('headagent setup', 'connect headagent\'s MCP server to every agent on this machine', '--agent a,b · --dry-run'),
@@ -93,7 +104,7 @@ const HELP = [
 ].join('\n');
 
 // `headagent <command> --help` opens the guide page about that command.
-const HELP_TOPIC = { continue: 'after', team: 'team', top: 'dashboard', steer: 'dashboard', ship: 'after', relay: 'quick', delegate: 'quick', fanout: 'quick', switch: 'handoff', handoff: 'handoff', resume: 'handoff', sessions: 'handoff', init: 'rules', sync: 'rules', check: 'rules', import: 'rules', remember: 'rules', setup: 'mcp', mcp: 'mcp', onboard: 'start', doctor: 'trouble' };
+const HELP_TOPIC = { screen: 'screen', continue: 'after', team: 'team', top: 'dashboard', steer: 'dashboard', ship: 'after', relay: 'quick', delegate: 'quick', fanout: 'quick', switch: 'handoff', handoff: 'handoff', resume: 'handoff', sessions: 'handoff', init: 'rules', sync: 'rules', check: 'rules', import: 'rules', remember: 'rules', setup: 'mcp', mcp: 'mcp', onboard: 'start', doctor: 'trouble' };
 
 async function printTopic(id) {
   const t = topic(id);
@@ -113,7 +124,7 @@ async function printTopic(id) {
 
 function parseArgs(argv) {
   const args = { _: [] };
-  const bools = new Set(['force', 'dry-run', 'stdout', 'short', 'all', 'no-git', 'setup', 'help', 'version', 'json', 'print', 'no-launch', 'loop', 'peek', 'follow', 'failed', 'no-ui', 'demo', 'once', 'worktrees', 'no-grill', 'pr', 'push', 'stay', 'no-draft', 'revise', 'list', 'approve-plan', 'cancel']);
+  const bools = new Set(['live', 'force', 'dry-run', 'stdout', 'short', 'all', 'no-git', 'setup', 'help', 'version', 'json', 'print', 'no-launch', 'loop', 'peek', 'follow', 'failed', 'no-ui', 'demo', 'once', 'worktrees', 'no-grill', 'pr', 'push', 'stay', 'no-draft', 'revise', 'list', 'approve-plan', 'cancel', 'voice', 'no-stream', 'open']);
   const optional = new Set(['branch']); // --branch alone, or --branch <name>
   const alias = { h: 'help', v: 'version', n: 'dry-run', f: 'follow' };
   for (let i = 0; i < argv.length; i++) {
@@ -316,7 +327,7 @@ const COMMANDS = {
   agents(args, cwd) {
     const team = listAgents(cwd);
     console.log(bold('Agent CLIs (delegation targets)'));
-    for (const a of installedAgents(manifestOf(cwd))) {
+    for (const a of installedAgents(manifestOf(cwd), { all: true })) {
       console.log(`  ${a.installed ? green('●') : dim('○')} ${a.id.padEnd(12)} ${a.label} ${a.installed ? '' : dim(`— \`${a.bin}\` not on PATH`)}`);
     }
     console.log(`\n${bold('On the bus')}`);
@@ -610,7 +621,7 @@ const COMMANDS = {
     if (!args['dry-run']) console.log(`\n${added ? `${green('✓')} Restart those agents to load headagent. ` : ''}Check anytime with ${cyan('headagent doctor')}.`);
   },
 
-  doctor(args, cwd) {
+  async doctor(args, cwd) {
     const d = doctor(cwd);
     const ok = (b) => (b ? green('✓') : red('✗'));
     console.log(`${bold('headagent doctor')} ${dim(`· node ${d.node} · server: ${d.server.command} ${d.server.args.join(' ')}`)}\n`);
@@ -625,9 +636,155 @@ const COMMANDS = {
     console.log(`  ${ok(d.repo.git)} git repository`);
     console.log(`  ${ok(d.repo.bundle)} .headagent/ bundle${d.repo.bundle ? '' : dim(' → headagent init')}`);
     if (d.repo.bundle) console.log(`  ${ok(d.repo.drift === 0)} agent files in sync${d.repo.drift ? yellow(` (${d.repo.drift} drifted → headagent sync)`) : ''}`);
+    console.log('');
+    await printScreenStatus(manifestOf(cwd));
     console.log(`\n${bold('Bus')}  ${d.bus.agents} agent(s) seen · ${d.bus.open} open / ${d.bus.claimed} claimed task(s)`);
     const runnable = d.agents.filter((a) => a.cli && RUNNER_IDS.includes(a.id)).length;
     console.log(`\n${runnable >= 2 ? green('Ready for cross-agent relays.') : runnable === 1 ? yellow('One agent CLI found — install a second to relay across vendors.') : yellow('No agent CLI found on PATH.')}`);
+  },
+
+  async screen(args, cwd) {
+    const sub = args._[0];
+    const manifest = manifestOf(cwd);
+    if (sub === 'doctor' || sub === 'status') return printScreenStatus(manifest);
+    if (sub === 'decider') {
+      const m = args._[1];
+      await setDecider(m && m !== 'default' ? m : null);
+      console.log(m === 'none' ? `${green('✓')} No decision model: risky steps wait for you, done is taken as said.`
+        : m && m !== 'default' ? `${green('✓')} The screen agent checks its work with ${bold(m)}.` : `${green('✓')} The screen agent picks its decision model itself again.`);
+      return;
+    }
+    if (sub === 'stt') {
+      const m = args._[1];
+      await setStt(m && m !== 'default' ? m : null);
+      console.log(m && m !== 'default' ? `${green('✓')} Voice is turned into text by ${bold(m)}.` : `${green('✓')} Speech to text is picked by itself again.`);
+      return;
+    }
+    if (sub === 'serve') return screenServe(args, manifest);
+    if (sub === 'apps' || sub === 'windows') {
+      const { pickDriver } = await import('./screen/drivers.js');
+      const d = pickDriver();
+      if (!d.listWindows) throw new Error(`${d.label} cannot list windows.`);
+      const wins = await d.listWindows();
+      if (args.json) { console.log(JSON.stringify(wins, null, 2)); return; }
+      if (!wins.length) { console.log(dim('No windows found.')); return; }
+      for (const w of wins) console.log(`  ${w.focused ? green('●') : dim('·')} ${bold(w.app || '?')} ${w.title ? dim(`— ${w.title}`) : ''} ${dim(`${w.width}×${w.height} at ${w.x},${w.y}`)}`);
+      return;
+    }
+    if (sub === 'elements' || sub === 'ax') {
+      const r = await screenElements({ app: typeof args.app === 'string' ? args.app : undefined });
+      if (args.json) { console.log(JSON.stringify(r, null, 2)); return; }
+      console.log(`${bold(r.app || 'frontmost app')} ${dim(`· ${r.count} element(s)${r.inScreenshotPixels ? '' : ' · screen pixels'}`)}\n${r.text}`);
+      return;
+    }
+    if (sub === 'replay' || sub === 'traces') {
+      const t = await import('./screen/trace.js');
+      if (sub === 'traces' || args.list) {
+        const all = t.listTraces();
+        if (!all.length) { console.log(dim('No runs recorded yet.')); return; }
+        for (const x of all.slice(0, 20)) console.log(`  ${dim(x.id)}  ${x.status === 'done' ? green(x.status) : yellow(x.status || '?')}  ${x.steps ?? '?'} step(s)  ${x.task || ''}`);
+        return;
+      }
+      const tr = t.readTrace(args._[1] || 'last');
+      if (!tr) throw new Error(args._[1] ? `No run "${args._[1]}" (headagent screen traces lists them).` : 'No runs recorded yet.');
+      if (args.json) { console.log(JSON.stringify(tr, null, 2)); return; }
+      console.log(t.renderReplay(tr, { color: process.stdout.isTTY, width: process.stdout.columns || 100 }));
+      return;
+    }
+    if (sub === 'bench') {
+      const t = await import('./screen/trace.js');
+      const { pickDriver } = await import('./screen/drivers.js');
+      const { look } = await import('./screen/agent.js');
+      const { makeBrain, imageTier } = await import('./screen/brain.js');
+      const { resolveBrain } = await import('./screen/index.js');
+      const d = pickDriver();
+      if (d.missing.length) throw new Error(`Cannot see the screen here: missing ${d.missing.join(', ')}. ${d.fix}`);
+      const spec = args.model === 'none' ? null : resolveBrain(args.model, { manifest });
+      const brain = spec ? makeBrain(spec) : null;
+      const n = Number(args.runs) || 5;
+      const r = await t.bench({ driver: d, brain, n, look, tier: spec ? imageTier(spec) : undefined, inferenceRuns: brain ? Math.min(n, Number(args['model-runs']) || 3) : 0 });
+      if (args.json) { console.log(JSON.stringify(r, null, 2)); return; }
+      console.log(t.renderBench(r, { driver: d.label, brain: brain?.label }));
+      return;
+    }
+    if (sub === 'live') {
+      const v = String(args._[1] || '').toLowerCase();
+      if (!['on', 'off'].includes(v)) {
+        const l = liveSetting();
+        console.log(`Live input is ${l.live ? green('on') : yellow('off')} ${dim(`(${l.from})`)}
+${dim('headagent screen live on | off')}`);
+        return;
+      }
+      setLive(v === 'on');
+      console.log(v === 'on'
+        ? `${green('✓')} Live input on: the screen agent now really clicks and types, on this machine.
+  ${dim('Move the mouse while it works and it stops. Sends, deletes and destructive commands still wait for you (unless the task runs in yolo mode).')}`
+        : `${green('✓')} Live input off: the screen agent only reports what it would do.`);
+      return;
+    }
+    if (sub === 'model') {
+      const m = args._[1];
+      setModel(m && m !== 'default' ? m : null);
+      console.log(m && m !== 'default' ? `${green('✓')} The screen agent uses ${bold(m)} by default.` : `${green('✓')} The screen agent picks its model itself again.`);
+      return;
+    }
+    if (sub === 'look' || sub === 'shot') {
+      const f = await screenLook({ model: args.model });
+      const out = resolve(cwd, args._[1] || `screen-${new Date().toISOString().replace(/[:.]/g, '-')}.png`);
+      writeFileSync(out, f.png);
+      console.log(`${green('✓')} ${out}  ${dim(`${f.width}×${f.height} (screen ${f.screen.width}×${f.screen.height}); commands use the screenshot's pixels`)}`);
+      return;
+    }
+    if (sub === 'act') {
+      const text = args._.slice(1).join('\n');
+      if (!text) throw new Error('Usage: headagent screen act "click 400 300" ["type \\"hello\\""…] [--live] — coordinates in the last screenshot (headagent screen look)');
+      const r = await screenAct(text, { mode: args.mode || 'write', live: args.live ? true : args['dry-run'] ? false : undefined });
+      for (const x of r.results) console.log(`  ${x.verdict === 'run' ? green('✓ ran') : x.verdict === 'dry' ? yellow('· dry') : red(`✗ ${x.verdict}`)} ${x.line}${x.reason ? dim(` — ${x.reason}`) : ''}`);
+      if (!r.live) console.log(dim('\nDry run: live input is off (headagent screen live on, or --live).'));
+      return;
+    }
+    let task = (sub === 'run' ? args._.slice(1) : args._).join(' ');
+    if (!task.trim() && (args.voice || args['voice-file'])) task = await voiceTask(args, cwd);
+    if (!task.trim()) throw new Error('Usage: headagent screen "<task>" [--mode read|check|write|yolo] [--model vendor:model] [--live | --dry-run] [--app <name>] [--input drive|background] [--steps 20] (or --voice)');
+    const mode = args.mode || 'check';
+    let live = args.live ? true : args['dry-run'] ? false : undefined;
+    const json = Boolean(args.json);
+    const willAct = mode !== 'read' && (live ?? liveSetting().live);
+    if (!json && willAct && process.stdin.isTTY && process.stdout.isTTY) {
+      console.log(`${yellow('!')} The screen agent will move your mouse and type. ${dim('Move the mouse at any time to take over; it stops.')}`);
+      if (!(await askYes('Start?', { def: true }))) { console.log(dim('Not started.')); return; }
+    }
+    const ac = new AbortController();
+    const stop = () => ac.abort();
+    process.once('SIGINT', stop);
+    process.once('SIGTERM', stop);
+    const emit = (o) => process.stdout.write(`${JSON.stringify(o)}\n`);
+    try {
+      const r = await runScreen({
+        task, mode, model: args.model, live, maxSteps: args.steps, manifest, signal: ac.signal, framesDir: args.frames ? resolve(cwd, args.frames) : null,
+        input: typeof args.input === 'string' ? args.input : undefined, targetApp: typeof args.app === 'string' ? args.app : undefined,
+        display: args.display !== undefined ? Number(args.display) : undefined, decider: typeof args.decider === 'string' ? args.decider : undefined, stream: !args['no-stream'],
+        confirm: !json && process.stdin.isTTY ? async (c) => askYes(`${yellow('?')} ${c.reason || 'This step needs your OK'}: ${c.action}. Go ahead?`, { def: false }) : undefined,
+        onEvent: (e) => {
+          if (e.type !== 'step') { if (json) emit({ ...e, type: `screen.${e.type}` }); return; }
+          if (json) emit({ ...e, type: 'screen.step' });
+          else console.error(`${dim(`step ${e.step}`)} ${e.thought ? `${e.thought}` : ''}${e.actions.length ? `\n  ${e.actions.map((a) => `${e.live ? cyan('→') : dim('(dry)')} ${a}`).join('\n  ')}` : ''}`);
+        },
+      });
+      if (json) {
+        emit({ type: 'result', result: r.output, is_error: !r.ok, status: r.status, model: r.model, live: r.live, usage: r.usage ? { input_tokens: r.usage.inputTokens, output_tokens: r.usage.outputTokens } : undefined, ...(typeof r.usage?.costUsd === 'number' ? { total_cost_usd: r.usage.costUsd } : {}) });
+      } else {
+        console.log(`\n${r.ok ? green('✓') : red('✗')} ${bold(r.status)} ${dim(`· ${r.model} · ${r.steps} step(s)${r.live ? (r.input === 'background' ? ' · in the background' : '') : mode === 'read' ? ' · look only' : ' · dry run'}${r.trace ? ` · headagent screen replay ${r.trace}` : ''}`)}\n${r.output}`);
+      }
+      if (!r.ok) process.exitCode = 1;
+    } catch (e) {
+      if (!json) throw e;
+      emit({ type: 'result', result: e.message, is_error: true, status: 'error' });
+      process.exitCode = 1;
+    } finally {
+      process.off('SIGINT', stop);
+      process.off('SIGTERM', stop);
+    }
   },
 
   async mcp(args) {
@@ -644,6 +801,67 @@ const COMMANDS = {
     await serve();
   },
 };
+
+async function voiceTask(args, cwd) {
+  const v = await import('./screen/voice.js');
+  const { loadConfig } = await import('./config.js');
+  let audio;
+  let mime = 'audio/wav';
+  if (args['voice-file']) {
+    audio = readFileSync(resolve(cwd, args['voice-file']));
+    const ext = String(args['voice-file']).split('.').pop().toLowerCase();
+    mime = { webm: 'audio/webm', ogg: 'audio/ogg', mp3: 'audio/mpeg', m4a: 'audio/mp4', flac: 'audio/flac' }[ext] || 'audio/wav';
+  }
+  else {
+    const seconds = Number(args.seconds) || 8;
+    console.error(`${cyan('●')} Listening for ${seconds}s… ${dim('say the task')}`);
+    const r = await v.recordAudio({ seconds });
+    audio = r.audio || r;
+  }
+  const t = await v.transcribe(audio, { mime, config: loadConfig() });
+  if (!t.text.trim()) throw new Error('Heard nothing: try again, closer to the microphone (or type the task).');
+  console.error(`${dim('heard')} “${t.text}” ${dim(`· ${t.stt} · ${t.ms} ms`)}`);
+  return t.text;
+}
+
+async function screenServe(args, manifest) {
+  const { startServer, loadOrCreateToken, tokenPath } = await import('./screen/server.js');
+  const token = loadOrCreateToken();
+  if (args['print-token']) { console.log(token); return; }
+  const engine = makeEngine({ manifest, overrides: { model: typeof args.model === 'string' ? args.model : undefined, decider: typeof args.decider === 'string' ? args.decider : undefined } });
+  const srv = await startServer({ engine, host: typeof args.host === 'string' ? args.host : '127.0.0.1', port: args.port !== undefined ? Number(args.port) : 8765, token, log: (line, level) => (args.json ? process.stdout.write(`${JSON.stringify({ type: 'log', level, line })}\n`) : console.error(level === 'error' ? red(line) : dim(line))) });
+  const url = srv.url || `http://${srv.host || '127.0.0.1'}:${srv.port}`;
+  if (args.json) process.stdout.write(`${JSON.stringify({ type: 'listening', url, port: srv.port })}\n`);
+  else {
+    const l = liveSetting();
+    console.log(`${green('●')} Screen brain server on ${bold(url)} ${dim(`· token in ${tokenPath()}`)}`);
+    console.log(`  ${dim(`live input ${l.live ? 'on' : 'off (tasks run as dry runs)'} · protocol: spec/screen-protocol.md · Ctrl+C stops it`)}`);
+  }
+  await new Promise((done) => {
+    const stop = () => { Promise.resolve(srv.close()).finally(done); };
+    process.once('SIGINT', stop);
+    process.once('SIGTERM', stop);
+  });
+}
+
+async function printScreenStatus(manifest) {
+  const s = await screenStatus({ manifest });
+  const ok = (b) => (b ? green('✓') : red('✗'));
+  console.log(`${bold('Screen agent')} ${dim(`· ${s.driver.label}`)}`);
+  console.log(`  ${ok(!s.driver.missing.length)} screen and input${s.driver.missing.length ? red(` — missing ${s.driver.missing.join(', ')}`) : dim(` (${s.driver.capturer})`)}`);
+  if (s.driver.missing.length && s.driver.fix) console.log(`    ${dim(s.driver.fix)}`);
+  console.log(`  ${ok(Boolean(s.brain))} model ${s.brain ? bold(s.brain) : red('none')}${s.brain ? dim('  (headagent screen model <vendor:model> to change it)') : ''}`);
+  if (!s.brain && s.brainError) console.log(`    ${dim(s.brainError)}`);
+  console.log(`  ${s.live ? green('●') : yellow('○')} live input ${s.live ? green('on') : yellow('off: dry runs only')} ${dim(`(${s.from})`)}`);
+  const ax = s.accessibility;
+  console.log(`  ${ok(ax.ok)} accessibility ${ax.ok ? dim(`(${ax.backend}: element refs, --app, background input)`) : yellow(`off${ax.missing?.length ? ` — missing ${ax.missing.join(', ')}` : ''}`)}`);
+  if (!ax.ok && ax.fix) console.log(`    ${dim(ax.fix)}`);
+  const bi = s.driver.backgroundInput;
+  if (bi) console.log(`  ${ok(bi.keys || bi.mouse)} input to one window ${dim(`(keys ${bi.keys ? 'yes' : 'no'}, mouse ${bi.mouse ? 'yes' : 'no'}${bi.note ? `: ${bi.note}` : ''})`)}`);
+  for (const n of s.driver.notes || []) console.log(`  ${yellow('!')} ${dim(n)}`);
+  console.log(`  ${dim('·')} decision model ${bold(s.decider)}  ${dim('· voice')} ${s.stt ? bold(s.stt) : dim('none (install whisper.cpp or set OPENAI_API_KEY / GROQ_API_KEY / GEMINI_API_KEY)')}`);
+  if (s.driver.id !== 'none' && !s.driver.canTrackCursor) console.log(`  ${yellow('!')} ${dim('Wayland: it cannot see the pointer, so moving the mouse does not stop it; stop it with Ctrl+C (or the dashboard).')}`);
+}
 
 async function runDemo() {
   const demo = demoRun();

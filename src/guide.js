@@ -382,6 +382,95 @@ The bus from the command line: \`headagent agents\`, \`send\`, \`inbox\`, \`task
 `,
   },
   {
+    id: 'screen',
+    title: 'The screen agent',
+    summary: 'An agent that sees the screen and uses the mouse and keyboard',
+    body: `
+The screen agent looks at your screen and uses the mouse and keyboard, the way you would. Give it a task in words: it takes a screenshot, decides the next few clicks and keystrokes, does them, looks again, and goes on until it is done. Then it reports what it did and what it saw.
+
+Use it to check that a change works in the running app ("open http://localhost:3000, log in as the demo user, the dashboard must show 3 projects"), or for steps in a desktop app or a web page that no CLI can reach.
+
+\`\`\`
+headagent screen "open http://localhost:3000 and check the login form shows an error for a wrong password"
+headagent screen doctor                     # what this machine needs
+headagent screen live on                    # let it really click and type (off until you say so)
+\`\`\`
+
+## In a team
+
+It is a member like any other, but only when you name it. Automatic teams, relays and auditors never pick it.
+
+\`\`\`
+headagent team "add a dark mode toggle" --members codex@gpt-5.5,ui=screen@anthropic/claude-opus-5-5
+\`\`\`
+
+The lead is told what it can do: it gives the screen agent UI checks after the code they check is written. In \`read\` mode the screen agent only looks; in \`check\` and \`write\` mode it clicks and types. It never edits files. Screen tasks run one at a time, because there is one screen.
+
+## Safe by default
+
+- **A dry run until you allow live input.** Until then it plans from one screenshot and reports what it would do. Only you can allow live input: \`headagent screen live on\` (your own config), \`--live\` for one run, or \`HEADAGENT_SCREEN_LIVE=1\`. A repository's \`.headagent/headagent.json\` cannot turn it on.
+- **Move the mouse and it stops.** It notices that the pointer is not where it left it and gives the screen back to you. Ctrl+C stops it too. (On Wayland it cannot see the pointer, so only Ctrl+C or the dashboard stops it.)
+- **Some steps wait for you.** Sending, buying, deleting, publishing, closing an app, and typing a destructive command (\`rm -rf\`, \`sudo\`, \`git push --force\`…) stop the task with "waiting for a human". In \`yolo\` mode it does them itself. Locking the screen, logging out and Ctrl+Alt+Delete are never sent.
+- **Its model sees your screen.** Screenshots go to the model you chose, so use a local model (\`ollama:qwen2.5vl\`) when the screen shows what must not leave your machine. Screenshots are not kept (\`--frames <dir>\` keeps them).
+
+## Its model
+
+Any model that reads images. \`--model\`, or \`headagent screen model <name>\` to set a default:
+
+| Name | Needs |
+|---|---|
+| \`anthropic:claude-opus-5-5\` | \`ANTHROPIC_API_KEY\` |
+| \`openai:gpt-5.5\` | \`OPENAI_API_KEY\` |
+| \`gemini:gemini-3-pro\` | \`GEMINI_API_KEY\` |
+| \`openrouter:<vendor/model>\` | \`OPENROUTER_API_KEY\` |
+| \`ollama:<model>\`, \`lmstudio:<model>\`, \`vllm:<model>\` | a local server, no key |
+| \`claude\`, \`codex\` | that agent CLI, signed in: no API key, slower |
+
+With none named it takes the first that works: your default, an API key in the environment, then Claude Code or Codex. In a team, the member's model is the screen agent's model: \`screen@ollama/qwen2.5vl\`.
+
+## One app only, in the background
+
+\`--app <name>\` keeps it inside one app: the model sees only that app's windows (the rest of the screen is blacked out), and gets the app's buttons and fields from its accessibility tree as a numbered list, so it can say \`click #12\` instead of guessing pixels. With \`--input background\` it acts through that tree (set a field, press a button) and never touches your mouse or keyboard, so you can keep working while it does.
+
+\`\`\`
+headagent screen "reply 'on my way' to the last message" --app slack --input background
+headagent screen apps                       # the windows it can see
+headagent screen elements --app firefox     # that app's elements, as the model gets them
+\`\`\`
+
+\`--display 2\` picks a monitor. Apps that draw their own controls (games, some Electron and Java apps) have few elements; it falls back to pixels there.
+
+## Fast, and it checks its work
+
+- **It acts while the model is still writing.** Each command runs as soon as its line arrives (\`--no-stream\` turns that off).
+- **A second, small model decides the quick questions.** Is this step risky (it waits for you)? Is the task really done (a fresh screenshot is checked before it stops)? By default a fast model of the same vendor (\`anthropic:claude-haiku-5-5\` next to Claude), or rules on your machine (\`local\`). \`--decider <model|local|none>\`, or \`headagent screen decider <model>\` to keep it.
+- **Every run is timed.** \`headagent screen replay\` shows how long each step took (capture, encode, first command, the model, the input, waiting for the screen to settle) and which part was the slowest. \`headagent screen traces\` lists the runs; \`headagent screen bench\` measures capture and the model on this machine.
+
+## Say it instead
+
+\`headagent screen --voice\` listens for 8 seconds (\`--seconds\`) and does what you said; \`--voice-file task.wav\` takes a recording. Speech becomes text with whisper.cpp on your machine when it is installed with a model, else OpenAI, Groq or Gemini (\`headagent screen stt <vendor:model>\` to choose).
+
+## The companion app and other clients
+
+\`headagent screen serve\` runs the screen agent as a small server on 127.0.0.1 (HTTP and WebSocket, a token in your config folder). The desktop companion app in \`companion/\` uses it: push to talk, a cursor that shows where it is about to click, a pill that asks before risky steps, Esc twice to stop. Any other client can too: the protocol is in \`spec/screen-protocol.md\`.
+
+## What each system needs
+
+| System | Screen and input | Elements, \`--input background\` |
+|---|---|---|
+| Linux (X11) | \`xdotool\` and a screenshot tool (\`maim\`, \`scrot\`, ImageMagick or \`gnome-screenshot\`) | \`python3\` with AT-SPI (\`python3-gi\`, \`gir1.2-atspi-2.0\`) |
+| Linux (Wayland) | \`ydotool\` with \`ydotoold\` running, and \`grim\`, \`gnome-screenshot\` or \`spectacle\` | the same; apps cannot list other apps' windows there |
+| macOS | nothing to install: allow Screen Recording and Accessibility for your terminal | the same Accessibility permission |
+| Windows | nothing to install (PowerShell) | nothing (UI Automation) |
+
+\`headagent screen doctor\` says what is missing and how to install it.
+
+## By hand, and from other agents
+
+\`headagent screen look\` saves a screenshot. \`headagent screen act "click 400 300" "type \\"hello\\""\` sends commands through the same safety gate, in that screenshot's pixels. Over MCP, any agent can do the same with \`headagent_screen_look\`, \`headagent_screen_act\` and \`headagent_screen_task\`.
+`,
+  },
+  {
     id: 'trouble',
     title: 'When something goes wrong',
     summary: 'Sign-ins, errors, stuck agents',

@@ -156,7 +156,10 @@ export function orgChart(lead, manifest = {}, T = null) {
 function rosterText(lead, manifest) {
   return lead.members.map((m) => {
     const models = m.models?.length > 1 ? ` — models: ${m.models.map((x, i) => `${x}${i ? '' : ' (default)'}`).join(', ')}` : '';
-    return `- ${m.name}: ${describeNode({ ...m, models: undefined }, manifest)}${models}${m.role ? ` — ${m.role}` : ''} — ${m.mode === 'read' ? 'read-only (research / review)' : canRead(m) ? 'can edit files' : 'can edit files; write tasks only'}${m.members.length ? ` — leads a sub-team of ${m.members.length}` : ''}`;
+    // A runner with its own brief (the screen agent) says what it does instead of "can edit files".
+    const brief = RUNNERS[m.agent]?.brief && !manifest.agents?.[m.agent]?.command ? RUNNERS[m.agent].brief : null;
+    const can = brief ? (m.mode === 'read' ? `${brief} (this member only looks)` : brief) : m.mode === 'read' ? 'read-only (research / review)' : canRead(m) ? 'can edit files' : 'can edit files; write tasks only';
+    return `- ${m.name}: ${describeNode({ ...m, models: undefined }, manifest)}${models}${m.role ? ` — ${m.role}` : ''} — ${can}${m.members.length ? ` — leads a sub-team of ${m.members.length}` : ''}`;
   }).join('\n');
 }
 
@@ -191,6 +194,7 @@ export function planPrompt({ goal, lead, manifest, iso, skills = '', memory = ''
       : '- Use dependsOn for ordering. Independent tasks run in parallel; tasks that edit files run one at a time.',
     '- mode is "read" for research/review/verification (the member may run tests but not edit files) and "write" for changes. Read-only members only get read tasks.',
     '- Prefer 2–6 tasks. Do not add a final review task — you review everything at the end yourself.',
+    ...(lead.members.some((m) => m.agent === 'screen') ? ['- The screen agent works on this machine\'s one screen, one task at a time, after the code it checks is written (dependsOn). Its prompt must say what to open (a URL, an app), how to start it if it is not running, what to do and what to verify; it reports what it saw.'] : []),
     ...(multi ? ['- Some members can run on several models. For their tasks, set "model" to the one that fits the work: a stronger model for hard or risky changes, a cheaper or faster one for simple, mechanical work. Leave it out to use the member\'s default.'] : []),
     ...(skills ? ['', 'Skills in this repository (each a SKILL.md the members can read). When a task fits one, say in its prompt which skill to follow. A skill marked "for" some agents is only for members on those agents:', skills] : []),
     '',

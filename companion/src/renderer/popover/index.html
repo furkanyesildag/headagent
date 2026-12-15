@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self' blob: mediastream:; connect-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'">
+  <title>headagent</title>
+  <link rel="stylesheet" href="../shared/base.css">
+  <link rel="stylesheet" href="popover.css">
+  <script type="module" src="popover.js"></script>
+</head>
+<body>
+  <main class="pop" id="pop">
+    <header class="top">
+      <div class="brand">
+        <svg class="logo" viewBox="22 10 80 106" aria-hidden="true"><path d="M44 48 V102 M44 86 Q44 66 66 66 Q88 66 88 86 V102" fill="none" stroke="currentColor" stroke-width="15" stroke-linecap="round"/><circle cx="44" cy="25" r="14" class="logo-dot"/></svg>
+        <span>headagent</span>
+      </div>
+      <button class="conn ghost" id="conn" title="Connection to headagent">
+        <span class="dot" id="connDot"></span><span id="connLabel">Connecting…</span>
+      </button>
+      <button class="ghost icon" id="setupBtn" title="Setup and settings" aria-label="Setup">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M19.4 13.5c.1-.5.1-1 .1-1.5s0-1-.1-1.5l2-1.6-2-3.4-2.4 1a7.7 7.7 0 0 0-2.6-1.5L14 2.5h-4l-.4 2.5A7.7 7.7 0 0 0 7 6.5l-2.4-1-2 3.4 2 1.6c-.1.5-.1 1-.1 1.5s0 1 .1 1.5l-2 1.6 2 3.4 2.4-1c.8.6 1.6 1.1 2.6 1.5l.4 2.5h4l.4-2.5c1-.4 1.8-.9 2.6-1.5l2.4 1 2-3.4-2-1.6Z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>
+      </button>
+    </header>
+
+    <div class="banner" id="banner" hidden>
+      <span id="bannerText"></span>
+      <button class="ghost small" id="bannerBtn">Retry</button>
+    </div>
+
+    <section class="ask">
+      <form id="askForm" autocomplete="off">
+        <textarea id="ask" rows="2" maxlength="4000" placeholder="Ask headagent to do something" aria-label="Ask headagent to do something"></textarea>
+        <button type="button" class="mic" id="micBtn" title="Talk" aria-label="Talk">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3" fill="currentColor"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+        </button>
+      </form>
+      <div class="hint" id="hint"></div>
+      <div class="heard" id="heard" hidden></div>
+    </section>
+
+    <section class="modes">
+      <div class="seg" role="radiogroup" aria-label="How it acts" id="seg"></div>
+      <div class="mode-hint" id="modeHint"></div>
+      <input type="text" id="targetApp" placeholder="Target app, e.g. Mail or Firefox" aria-label="Target app" hidden>
+    </section>
+
+    <section class="task" id="task" hidden>
+      <div class="task-head">
+        <div class="task-text" id="taskText"></div>
+        <span class="badge" id="taskBadge"></span>
+      </div>
+      <div class="task-note" id="taskNote" hidden></div>
+      <ol class="steps" id="steps"></ol>
+      <div id="confirms"></div>
+      <div class="task-out" id="taskOut" hidden></div>
+      <div class="task-actions" id="taskActions" hidden>
+        <button id="resumeBtn" hidden>Resume</button>
+      </div>
+    </section>
+
+    <section class="empty" id="empty">
+      <div class="empty-mark" aria-hidden="true"></div>
+      <p id="emptyText">Say what you want done. It looks at your screen, shows you where it will act, and asks before anything that matters.</p>
+      <ul class="recent" id="recent"></ul>
+    </section>
+
+    <footer class="bottom">
+      <div class="row">
+        <label class="switch" title="Let it use the real mouse and keyboard">
+          <input type="checkbox" id="live"><span>Live input</span>
+        </label>
+        <select id="model" aria-label="Model" title="The model that looks at your screen"></select>
+      </div>
+      <button class="danger stop" id="stopBtn" title="Stop every task">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2.5" fill="currentColor"/></svg>
+        <span>Stop</span>
+      </button>
+      <div class="stop-hint faint" id="stopHint"></div>
+    </footer>
+  </main>
+</body>
+</html>

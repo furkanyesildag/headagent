@@ -1,0 +1,25 @@
+{
+  "name": "headagent-companion",
+  "productName": "headagent Companion",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Desktop companion for headagent's screen agent: talk, it clicks. Push to talk, a companion cursor that shows where it is about to act, confirmations and a big stop.",
+  "type": "module",
+  "main": "src/main/main.js",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test \"test/*.test.js\"",
+    "check": "node scripts/check.mjs",
+    "icons": "node scripts/make-icons.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "devDependencies": {
+    "electron": "^45.7.0"
+  },
+  "optionalDependencies": {
+    "uiohook-napi": "^1.5.5"
+  },
+  "license": "MIT"
+}

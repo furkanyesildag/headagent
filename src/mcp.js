@@ -13,6 +13,7 @@ import { shipRun } from './ship.js';
 import { buildHandoff, gitSnapshot, listHandoffs, readHandoff, renderHandoff, resumePrompt, saveHandoff } from './handoff.js';
 import { delegate, fanout, manifestOf } from './orchestrate.js';
 import { RUNNER_IDS, installedAgents } from './runners.js';
+import { runScreen, screenAct, screenElements, screenLook } from './screen/index.js';
 import { resolveSession } from './sessions/index.js';
 import { VERSION } from './version.js';
 
@@ -242,6 +243,33 @@ export const TOOLS = [
     description: 'Release file leases you hold (all of yours if paths is omitted). Do this as soon as you finish editing.',
     inputSchema: { type: 'object', properties: { paths: strs('Paths to release; omit for all.') } },
   },
+  // ---- the screen agent
+  {
+    name: 'headagent_screen_look',
+    description: "See this computer's screen: returns a screenshot (scaled; its pixels are the coordinates headagent_screen_act takes). Use it to check a running app or web page after a change. With app, it also lists that app's buttons and fields (#N), from its accessibility tree.",
+    inputSchema: { type: 'object', properties: { app: str('Optional: an app whose elements to list too, e.g. "firefox".') } },
+  },
+  {
+    name: 'headagent_screen_act',
+    description: 'Use the mouse and keyboard, one command a line, in the pixels of the last headagent_screen_look screenshot: move X Y · click X Y [left|right|middle] [xN] · double X Y · drag X1 Y1 X2 Y2 · scroll X Y DX DY · type "text" · press ctrl+l · wait MS · confirm "why" before anything that sends, deletes or cannot be undone. Every line passes a safety gate. It acts only if the user allowed live input (headagent screen live on); otherwise it reports a dry run. Look again afterwards to check the result.',
+    inputSchema: { type: 'object', properties: { commands: str('Command lines.') }, required: ['commands'] },
+  },
+  {
+    name: 'headagent_screen_task',
+    description: "Hand a whole task on the screen to headagent's screen agent (it looks, clicks, types and checks, step by step, then reports what it did and saw), e.g. \"open http://localhost:3000, log in as the demo user and check the dashboard shows 3 projects\". A dry run unless the user allowed live input. Sends, deletes and destructive commands wait for the user.",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        task: str('What to do and what to verify, with the URL or app to open.'),
+        mode: str('read: look only · check (default) / write: click and type · yolo: also steps that would otherwise wait for the user (needs HEADAGENT_ALLOW_YOLO=1).', { enum: ['read', 'check', 'write', 'yolo'] }),
+        model: str('Vision model, e.g. anthropic:claude-opus-5-5, openai:gpt-5.5, ollama:qwen2.5vl, claude (your Claude Code sign-in). Default: the configured one.'),
+        target_app: str('Optional: work inside this app only (it sees only its windows and can use its accessibility elements), e.g. "firefox".'),
+        input: str('drive (default): the real mouse and keyboard · background: through the app\'s accessibility tree, without the user\'s mouse (needs target_app).', { enum: ['drive', 'background'] }),
+        max_steps: { type: 'number', description: 'Default 20.' },
+      },
+      required: ['task'],
+    },
+  },
 ];
 
 // ------------------------------------------------------------------ identity
@@ -336,7 +364,7 @@ export async function callTool(name, args = {}, ctx = {}) {
     }
     case 'headagent_agents': {
       const team = listAgents(cwd);
-      const cli = installedAgents(manifestOf(cwd));
+      const cli = installedAgents(manifestOf(cwd), { all: true });
       const lines = [`You are **${me()}** on the headagent bus.`, '', '**Active on this repo:**'];
       lines.push(...(team.length ? team.map((a) => `- ${a.name}${a.name === me() ? ' (you)' : ''} — ${a.online ? 'online' : 'idle'}, last seen ${a.lastSeen}`) : ['- (nobody yet)']));
       lines.push('', '**Can be delegated to (CLI on PATH):**');
@@ -442,6 +470,24 @@ export async function callTool(name, args = {}, ctx = {}) {
       const lines = [r.granted.length ? `Leased: ${r.granted.join(', ')}` : null, ...r.conflicts.map((c) => `HELD by ${c.holder} until ${c.until}${c.note ? ` (${c.note})` : ''}: ${c.path}`)].filter(Boolean);
       return { ...text(lines.join('\n') || 'Nothing to lease.'), isError: Boolean(r.conflicts.length && !r.granted.length) };
     }
+    case 'headagent_screen_look': {
+      const f = await screenLook();
+      const notes = [`Screenshot ${f.width}×${f.height} (screen ${f.screen.width}×${f.screen.height}). Coordinates for headagent_screen_act are pixels in this image.`];
+      if (args.app) {
+        try { const el = await screenElements({ app: String(args.app) }); notes.push(`\n${el.app || args.app}: ${el.count} element(s), at their centers in this image's pixels:\n${el.text}`); } catch (e) { notes.push(`\n(No elements for ${args.app}: ${e.message})`); }
+      }
+      return { content: [{ type: 'image', data: f.png.toString('base64'), mimeType: 'image/png' }, { type: 'text', text: notes.join('\n') }] };
+    }
+    case 'headagent_screen_act': {
+      const r = await screenAct(String(args.commands || ''), { mode: 'write' });
+      const lines = r.results.map((x) => `- ${x.verdict === 'run' ? 'ran' : x.verdict === 'dry' ? 'dry run' : x.verdict === 'approval' ? 'WAITING FOR THE USER' : 'REFUSED'}: ${x.line}${x.reason ? ` (${x.reason})` : ''}`);
+      if (!r.live) lines.push('', 'Live input is off, so nothing moved: the user can allow it with `headagent screen live on`.');
+      return { ...text(lines.join('\n') || 'No commands.'), isError: r.results.some((x) => x.verdict === 'refuse') };
+    }
+    case 'headagent_screen_task': {
+      const r = await runScreen({ task: String(args.task || ''), mode: checkMode(args.mode || 'check'), model: args.model, maxSteps: args.max_steps, manifest: manifestOf(cwd), signal: ctx.signal, targetApp: args.target_app || undefined, input: args.input || undefined });
+      return { ...text(`## Screen agent — ${r.status} (${r.model}, ${r.steps} step(s)${r.live ? (r.input === 'background' ? ', in the background' : '') : r.mode === 'read' ? ', look only' : ', dry run'})\n\n${r.output}`), isError: !r.ok };
+    }
     case 'headagent_release_files': {
       const r = releaseFiles(cwd, me(), args.paths || []);
       return text(r.length ? `Released: ${r.join(', ')}` : 'You held no leases.');
@@ -488,7 +534,8 @@ const INSTRUCTIONS = `headagent connects you with the other coding agents on thi
 - Need help or a second opinion? headagent_delegate (one agent, waits for the answer) or headagent_fanout (several in parallel).
 - Big job? headagent_team runs a lead + members (any vendor/model) end to end (headagent_steer tells one of them something mid-task); or split it yourself with headagent_task_create and follow with headagent_task_list / headagent_inbox.
 - Working alongside other agents? headagent_claim_files before editing, headagent_release_files after.
-- Before stopping with unfinished work, call headagent_write_handoff.`;
+- Before stopping with unfinished work, call headagent_write_handoff.
+- Need to see or use the screen (check a running app or page)? headagent_screen_look / headagent_screen_act, or hand it all to headagent_screen_task.`;
 
 export async function handle(msg, ctx = {}) {
   const { id, method, params = {} } = msg;

@@ -1,4 +1,4 @@
-<!-- headagent:generated hash:d6cc3dda36ec · source of truth is .headagent/ — edit there, then run `headagent sync` -->
+<!-- headagent:generated hash:45585787f0e2 · source of truth is .headagent/ — edit there, then run `headagent sync` -->
 # headagent
 
 The team layer for AI coding agents: one portable context (`.headagent/`) rendered into every agent's native instruction files, session handoffs (Claude Code / Codex transcripts, Antigravity brain artifacts), a file-based agent bus (messages + task board), headless orchestration across vendors (delegate / fanout / relay / work), and an MCP server exposing all of it.
@@ -16,6 +16,8 @@ The team layer for AI coding agents: one portable context (`.headagent/`) render
 - `src/ops.js` — init / sync / check / import
 - `src/sessions/` — transcript readers (normalized event model in `common.js`)
 - `src/handoff.js` — build/render/store handoffs; `src/redact.js` — secret redaction
+- `src/screen/` — the screen agent: PNG + resizing (`png.js`), command grammar (`commands.js`), safety gate (`gate.js`), per-OS capture/input (`drivers.js`), vision models with streaming (`brain.js`), the decision model (`decide.js`), accessibility trees (`ax.js`), voice (`voice.js`), timing traces (`trace.js`), the look → act loop (`agent.js`), the shared engine (`index.js`), the brain server (`server.js` + `ws.js`, protocol in `spec/screen-protocol.md`)
+- `companion/` — the optional Electron companion app (its own package.json; the CLI never depends on it)
 - `src/bus.js` — agent bus: lock, messages, cursors, presence, task board
 - `src/runners.js` — headless runners per CLI (flags per mode), custom runners, depth guard
 - `src/orchestrate.js` — delegate / fanout / relay (roles, verdict loop) / work
@@ -31,6 +33,8 @@ The team layer for AI coding agents: one portable context (`.headagent/`) render
 - Anything derived from transcripts must go through `redact()` before it is written.
 - Test fixtures must be synthetic — never commit real transcripts.
 - Orchestration tests use `test/fixtures/fake-agent.js` via custom runners; never call real agent CLIs in tests.
+- Screen agent tests use the fake driver (`HEADAGENT_SCREEN_DRIVER=fake`) and `fake:` models; never capture, click or type on the real screen in tests.
+- The screen agent's live input is turned on only by the user (their config, `--live`, env), never by `.headagent/headagent.json`.
 - Every bus state change goes through `transact()` (lock held).
 
 ## Project memory
