@@ -1,6 +1,6 @@
 {
   "name": "headagent",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "description": "Your AI coding agents, working as one team. A lead on any model asks you first, plans, routes each task to the right model (local ones too), reviews every diff, and a second vendor audits it. Claude Code, Codex, Antigravity, OpenCode, Gemini CLI. Live terminal dashboard, follow-ups, skills, shared rules, handoffs. Zero dependencies, MCP server included.",
   "mcpName": "io.github.furkanyesildag/headagent",
   "type": "module",

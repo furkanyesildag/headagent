@@ -4,6 +4,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-15
+
 ### Added
 - **The screen agent** (inspired by Freefall's voice-and-screen agent for macOS). headagent now has an agent of its own that looks at the screen and uses the mouse and keyboard: `headagent screen "<task>"` takes a screenshot, asks a vision model for the next few commands (`click X Y`, `type "…"`, `press ctrl+l`, `scroll`, `drag`, `wait`, `done "…"`), passes each through a safety gate, does them, and looks again until the model reports. It works on Linux (X11 with `xdotool`, Wayland with `ydotool`), macOS (`screencapture` and Quartz events through `osascript`, nothing to install) and Windows (PowerShell and `user32`, nothing to install), still with zero dependencies: the PNG decoding and resizing is plain JavaScript.
 - Its model is any model that reads images: `anthropic:`, `openai:`, `gemini:`, `openrouter:`, local `ollama:` / `lmstudio:` / `vllm:` / `openai-compatible:`, or `claude` / `codex` to go through the agent CLI you are signed in to, with no API key. Screenshots are shrunk to the size the model reads without resizing (per Anthropic's vision limits), so its coordinates land where it meant. `headagent screen model <name>` sets the default; the repo's `screen.model` in `.headagent/headagent.json` does too.

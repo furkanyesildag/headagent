@@ -335,7 +335,7 @@ export function renderDashboard(snap, { width = 100, height = 34, color = true, 
   const keys = interactive && run
     ? [...(canApprove ? [['a', 'approve plan'], ['e', 'change it']] : []), ['↑↓', 'select'], ['⏎', 'open'], ...(canSteer ? [['m', 'message']] : []), ...(canRevise ? [['r', 'revise']] : []), ...(canFollow ? [['c', 'continue']] : []), ...(canChat ? [['m', `talk to ${canChat.to}`]] : []), ...(run.brief ? [['b', 'brief']] : []), ['q', quitLabel]]
     : [['q', 'quit'], ...(run ? [] : [['headagent', 'start a team']])];
-  const waiting = run?.planApproval?.status === 'pending' && !run.ended ? T.yellow(`The lead's plan (${run.planApproval.tasks} task(s), in Messages) waits for your OK.`) : '';
+  const waiting = run?.planApproval?.status === 'pending' && !run.ended ? T.yellow(`Plan waits for your OK (${run.planApproval.tasks} tasks)`) : '';
   const bar = compose ? composeBar(T, compose, W) : keyBar(T, keys, notice || waiting || endMsg || (run ? T.faint(run.ended ? 'report in .headagent/runs/' : 'headagent log -f for every message') : ''), W);
   return [header, ...body.slice(0, bodyH), bar].map((l) => cut(l, W)).join('\n');
 }
