@@ -52,6 +52,40 @@ window.desk = {
     y_.style.transform = `translate(${x - 5}px, ${y - 2}px)`;
   },
   youJump(x, y) { const y_ = $('you'); y_.style.transition = 'none'; y_.style.transform = `translate(${x - 5}px, ${y - 2}px)`; },
+  /** Your pointer clicks where it is: a ring that grows and fades. */
+  youClick(x, y) {
+    const r = $('ring');
+    r.style.left = `${x}px`; r.style.top = `${y}px`;
+    r.classList.remove('go'); void r.offsetWidth; r.classList.add('go');
+  },
+  /**
+   * The camera: frame the point (cx, cy) at zoom z, easing there over ms. The centre moves in a
+   * straight line and the zoom eases geometrically, so a push-in feels even; the frame never shows
+   * past the desktop's edges. Positions given to the overlay are in the stage's own coordinates,
+   * so the companion stays on what it points at whatever the camera does.
+   */
+  cam(cx, cy, z, ms = 1100) {
+    const W = innerWidth; const H = innerHeight;
+    const from = this._cam || { cx: W / 2, cy: H / 2, z: 1 };
+    const to = { cx, cy, z };
+    const ease = (t) => (t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2);
+    const apply = (c) => {
+      const tx = Math.min(0, Math.max(W - W * c.z, W / 2 - c.cx * c.z));
+      const ty = Math.min(0, Math.max(H - H * c.z, H / 2 - c.cy * c.z));
+      // Keep the clamped centre, so the next move starts from what is on screen.
+      this._cam = { cx: (W / 2 - tx) / c.z, cy: (H / 2 - ty) / c.z, z: c.z };
+      $('stage').style.transform = `translate(${tx.toFixed(2)}px, ${ty.toFixed(2)}px) scale(${c.z.toFixed(4)})`;
+    };
+    cancelAnimationFrame(this._raf);
+    if (!ms) { apply(to); return; }
+    const t0 = performance.now();
+    const step = (now) => {
+      const k = Math.min(1, (now - t0) / ms); const e = ease(k);
+      apply({ cx: from.cx + (to.cx - from.cx) * e, cy: from.cy + (to.cy - from.cy) * e, z: from.z * (to.z / from.z) ** e });
+      if (k < 1) this._raf = requestAnimationFrame(step);
+    };
+    this._raf = requestAnimationFrame(step);
+  },
   /** Send the overlay page a message, as the app's main process would. */
   overlay(msg) { $('overlay').contentWindow.postMessage(msg, '*'); },
 };

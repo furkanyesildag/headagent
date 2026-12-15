@@ -7,7 +7,7 @@ html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; font: 14px/
   radial-gradient(50% 60% at 90% 10%, #d9d4f6 0%, transparent 70%),
   radial-gradient(70% 60% at 60% 100%, #cfe3f4 0%, transparent 70%),
   #ece9f0; }
-.bar { height: 30px; display: flex; align-items: center; gap: 16px; padding: 0 16px; font-size: 12.5px; font-weight: 500; color: #2b2e36; background: rgba(255, 255, 255, 0.55); backdrop-filter: blur(16px); border-bottom: 1px solid rgba(0, 0, 0, 0.06); }
+.bar { height: 30px; display: flex; align-items: center; gap: 16px; padding: 0 16px; font-size: 12.5px; font-weight: 500; color: #2b2e36; background: rgba(255, 255, 255, 0.72); border-bottom: 1px solid rgba(0, 0, 0, 0.06); }
 .bar-app { font-weight: 700; }
 .bar-app::first-letter { color: var(--accent); }
 .grow { flex: 1; }
@@ -58,14 +58,16 @@ html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; font: 14px/
 .mfoot { display: flex; align-items: center; justify-content: space-between; }
 .hint { font-size: 12px; color: #a3a6af; }
 .btn.send { height: 40px; padding: 0 26px; }
-.sent { position: absolute; inset: 0; display: grid; place-content: center; text-align: center; gap: 4px; background: rgba(255, 255, 255, 0.96); opacity: 0; transition: opacity 0.3s; }
-.sent b { font-size: 22px; color: #2fb47c; }
+.sent { position: absolute; inset: 40px 0 0; display: grid; place-content: center; justify-items: center; text-align: center; gap: 6px; background: #fff; opacity: 0; transition: opacity 0.3s; }
+.sent::before { content: "✓"; width: 64px; height: 64px; margin-bottom: 8px; border-radius: 50%; display: grid; place-items: center; font-size: 32px; font-weight: 800; color: #fff; background: #2fb47c; box-shadow: 0 10px 26px -8px rgba(47, 180, 124, 0.7); transform: scale(0.4); transition: transform 0.5s cubic-bezier(0.3, 1.6, 0.5, 1); }
+.mail.is-sent .sent::before { transform: none; }
+.sent b { font-size: 22px; color: var(--ink); }
 .sent span { color: var(--soft); }
 .mail.is-sent .sent { opacity: 1; }
 
 /* push to talk */
 .hud { position: absolute; left: 50%; bottom: 26px; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: 12px; }
-.hud-row { display: flex; align-items: center; gap: 8px; padding: 10px 16px 10px 12px; border-radius: 999px; color: #f4f2ee; background: rgba(18, 19, 26, 0.86); backdrop-filter: blur(18px); box-shadow: 0 18px 40px -16px rgba(0, 0, 0, 0.6); transition: box-shadow 0.25s; }
+.hud-row { display: flex; align-items: center; gap: 8px; padding: 10px 16px 10px 12px; border-radius: 999px; color: #f4f2ee; background: rgba(18, 19, 26, 0.9); box-shadow: 0 18px 40px -16px rgba(0, 0, 0, 0.6); transition: box-shadow 0.25s; }
 .hud.held .hud-row { box-shadow: 0 0 0 3px rgba(255, 109, 63, 0.45), 0 18px 40px -12px rgba(255, 109, 63, 0.6); }
 .cap { min-width: 40px; height: 32px; padding: 0 10px; display: grid; place-items: center; font-size: 12.5px; font-weight: 700; border-radius: 8px; background: linear-gradient(180deg, rgba(255, 255, 255, 0.2), rgba(255, 255, 255, 0.07)); border: 1px solid rgba(255, 255, 255, 0.2); border-bottom-width: 3px; transition: all 0.1s; }
 .hud.held .cap { transform: translateY(2px); border-bottom-width: 1px; background: linear-gradient(180deg, rgba(255, 109, 63, 0.6), rgba(255, 109, 63, 0.3)); border-color: var(--accent); }
@@ -76,7 +78,7 @@ html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; font: 14px/
 .hud.held .wave i { animation: talk 0.8s ease-in-out infinite; }
 .wave i:nth-child(2n) { animation-duration: 0.6s !important; } .wave i:nth-child(3n) { animation-duration: 1s !important; }
 @keyframes talk { 50% { transform: scaleY(1); } }
-.said { max-width: 620px; padding: 12px 18px; border-radius: 16px 16px 16px 4px; font-size: 16px; font-weight: 550; color: #f4f2ee; background: rgba(18, 19, 26, 0.86); backdrop-filter: blur(18px); box-shadow: 0 18px 40px -16px rgba(0, 0, 0, 0.6); opacity: 0; transform: translateY(8px); transition: opacity 0.3s, transform 0.3s; }
+.said { max-width: 620px; padding: 12px 18px; border-radius: 16px 16px 16px 4px; font-size: 16px; font-weight: 550; color: #f4f2ee; background: rgba(18, 19, 26, 0.9); box-shadow: 0 18px 40px -16px rgba(0, 0, 0, 0.6); opacity: 0; transform: translateY(8px); transition: opacity 0.3s, transform 0.3s; }
 .said.show { opacity: 1; transform: none; }
 
 /* the companion's overlay page sits on top, transparent */
@@ -90,7 +92,9 @@ html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; font: 14px/
 
 /* the title cards */
 .card { position: absolute; inset: 0; z-index: 10; display: grid; place-items: center; background: #07080c; color: #f4f2ee; overflow: hidden; transition: opacity 0.7s ease; }
-.card.hide { opacity: 0; }
+.card.hide { opacity: 0; visibility: hidden; transition: opacity 0.55s ease, visibility 0s 0.55s; }
+.card .card-in { transition: transform 0.55s ease, filter 0.55s ease; }
+.card.hide .card-in { transform: scale(1.06); filter: blur(10px); }
 .glow { position: absolute; border-radius: 50%; filter: blur(80px); opacity: 0.55; }
 .g1 { width: 700px; height: 480px; left: -160px; top: -200px; background: radial-gradient(closest-side, #ff6d3f, transparent); animation: d1 9s ease-in-out infinite alternate; }
 .g2 { width: 640px; height: 480px; right: -200px; bottom: -220px; background: radial-gradient(closest-side, #8b7bff, transparent); animation: d2 11s ease-in-out infinite alternate; }
@@ -113,3 +117,11 @@ html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; font: 14px/
 .cmd { font: 600 20px/1 ui-monospace, "Ubuntu Mono", Menlo, monospace; padding: 16px 24px; border-radius: 14px; background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.14); }
 .cmd span:first-child { color: #ff946b; margin-right: 6px; }
 .cmd .dim { color: #7c8190; }
+
+/* the camera: moves the desktop, the overlay and your pointer as one */
+.stage { position: absolute; inset: 0; transform-origin: 0 0; overflow: hidden; }
+
+/* a click of your own pointer */
+.ring { position: absolute; left: 0; top: 0; width: 44px; height: 44px; margin: -22px 0 0 -22px; border-radius: 50%; border: 2.5px solid rgba(255, 255, 255, 0.95); box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.25), 0 0 18px rgba(255, 255, 255, 0.6); z-index: 6; opacity: 0; pointer-events: none; }
+.ring.go { animation: ring 0.55s cubic-bezier(0.2, 0.8, 0.2, 1); }
+@keyframes ring { from { opacity: 1; transform: scale(0.35); } to { opacity: 0; transform: scale(1.25); } }

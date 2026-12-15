@@ -7,7 +7,9 @@
   <script src="desktop.js" defer></script>
 </head>
 <body>
-  <!-- A made-up desktop for the video. The companion on top of it is the app's real overlay page. -->
+  <!-- A made-up desktop for the video. The companion on top of it is the app's real overlay page.
+       #stage is the camera: it moves the desktop, the overlay and your pointer together. -->
+  <div class="stage" id="stage">
   <div class="desk">
     <div class="bar"><span class="bar-app">● Tasks</span><span class="grow"></span><span>Wi-Fi</span><span>100%</span><span id="clock">Tue 10:24</span></div>
 
@@ -43,7 +45,7 @@
         </div>
         <div class="mfoot"><span class="hint">Draft saved</span><button class="btn send" id="sendBtn">Send</button></div>
       </div>
-      <div class="sent" id="sent"><b>✓ Sent</b><span>to Dana Ruiz</span></div>
+      <div class="sent" id="sent"><b>Sent</b><span>Weekly update to Dana Ruiz</span></div>
     </section>
 
     <!-- push to talk -->
@@ -58,7 +60,9 @@
   </div>
 
   <iframe id="overlay" title="companion overlay"></iframe>
+  <div class="ring" id="ring"></div>
   <div class="you" id="you"><svg viewBox="0 0 24 24"><path d="M5 2 L5 19 L9.5 15 L12.5 22 L15.5 20.7 L12.6 14 L18.5 14 Z"/></svg></div>
+  </div>
 
   <div class="card intro" id="intro">
     <div class="glow g1"></div><div class="glow g2"></div>
