@@ -11,6 +11,7 @@ contextBridge.exposeInMainWorld('setup', {
     return () => ipcRenderer.removeListener('view', fn);
   },
   doctor: () => call('onb:doctor'),
+  connectAgents: (agents) => call('onb:connect-agents', { agents }),
   models: () => call('onb:models'),
   saveModel: (vendor, model, key) => call('onb:save-model', { vendor, model, key }),
   deleteKey: (vendor) => call('onb:delete-key', { vendor }),
@@ -26,4 +27,12 @@ contextBridge.exposeInMainWorld('setup', {
   dryRun: () => call('onb:dry-run'),
   stopAll: () => call('task:stop-all'),
   finish: () => call('onb:finish'),
+  minimize: () => call('onb:window', { action: 'minimize' }),
+  close: () => call('onb:window', { action: 'close' }),
+  onPractice: (cb) => {
+    const fn = (_e, held) => cb(held === true);
+    ipcRenderer.on('ptt-practice', fn);
+    return () => ipcRenderer.removeListener('ptt-practice', fn);
+  },
+  platform: process.platform,
 });

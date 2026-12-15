@@ -161,15 +161,16 @@ export function createOverlay(display) {
 export function createOnboarding() {
   const mac = process.platform === 'darwin';
   const win = new BrowserWindow({
-    width: 760,
-    height: 600,
-    minWidth: 640,
-    minHeight: 520,
+    width: 900,
+    height: 640,
+    minWidth: 820,
+    minHeight: 580,
     show: false,
     title: 'Set up headagent',
     icon: ICON,
-    backgroundColor: bg(),
-    titleBarStyle: mac ? 'hiddenInset' : 'default',
+    backgroundColor: '#07080c', // setup is always the dark stage
+    frame: mac, // macOS keeps its traffic lights over the art; elsewhere the page draws its own controls
+    titleBarStyle: mac ? 'hiddenInset' : undefined,
     autoHideMenuBar: true,
     webPreferences: webPreferences('onboarding.cjs'),
   });

@@ -42,7 +42,8 @@ The permission `mode` (`read` | `check` | `write` | `yolo`) is separate and defa
 | Method and path | Body | Answer |
 |---|---|---|
 | `GET /v1/health` | | `{ ok: true, version, protocol: 1, driver, model, live, input, busy }` |
-| `GET /v1/doctor` | | what `headagent screen doctor` shows, as JSON (`screenStatus()`) |
+| `GET /v1/doctor` | | what `headagent screen doctor` shows, as JSON (`screenStatus()`), plus `agents`: `[{ id: 'claude'\|'codex', label, installed, wired }]` (wired = headagent's MCP server is in that agent's config) |
+| `POST /v1/agents/connect` | `{ agents: ['claude', 'codex'] }` | wires headagent's MCP server into those that are installed, as `headagent setup --agent` does (backs up first): `{ results: [{ id, label, status, detail }], agents }`; none installed or none named: `400` |
 | `GET /v1/settings` | | `{ live, model, decider, input, targetApp, confirmTimeoutMs }` |
 | `POST /v1/settings` | any of those fields | the new settings |
 | `GET /v1/observe` | | `{ png: <base64>, width, height, screen: { x, y, width, height } }` |

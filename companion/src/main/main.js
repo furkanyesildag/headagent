@@ -273,6 +273,14 @@ async function upload(bytes, mime) {
   }
 }
 
+// While setup is in front, the push-to-talk key is practice: setup lights its keys, nothing records.
+let practiceHeld = false;
+const practicing = () => Boolean(onboarding && !onboarding.isDestroyed() && onboarding.isFocused());
+function practice(held) {
+  practiceHeld = held;
+  if (onboarding && !onboarding.isDestroyed()) onboarding.webContents.send('ptt-practice', held);
+}
+
 function pttStart(type) {
   if (!client.connected) { overlay.caption('headagent is not connected', { tone: 'error' }); return; }
   dispatchPtt({ type });
@@ -557,6 +565,15 @@ function registerIpc() {
     const r = await client.startTask({ text: DRY_RUN_TASK, input: 'dry-run' });
     return { id: r?.id };
   });
+  handle('onb:connect-agents', ['onboarding'], async (a) => {
+    const ids = (Array.isArray(a.agents) ? a.agents : []).map((x) => str(x)).filter((x) => x === 'claude' || x === 'codex');
+    return client.connectAgents(ids);
+  });
+  handle('onb:window', ['onboarding'], (a) => {
+    if (!onboarding || onboarding.isDestroyed()) return;
+    if (a.action === 'minimize') onboarding.minimize();
+    else if (a.action === 'close') onboarding.close();
+  });
   handle('onb:finish', ['onboarding'], () => {
     store.set({ onboarded: true });
     onboarding?.close();
@@ -609,9 +626,9 @@ async function boot() {
     stopShortcut: store.get('stopShortcut'),
     log,
     handlers: {
-      pttDown: () => pttStart('down'),
-      pttUp: () => dispatchPtt({ type: 'up' }),
-      pttToggle: () => pttStart('toggle'),
+      pttDown: () => { if (practicing()) practice(true); else pttStart('down'); },
+      pttUp: () => { if (practiceHeld) practice(false); else dispatchPtt({ type: 'up' }); },
+      pttToggle: () => { if (practicing()) practice(!practiceHeld); else pttStart('toggle'); },
       escDown: () => {
         if (ptt.state === 'recording') dispatchPtt({ type: 'cancel' });
         if (doubleEsc.press()) stopAll('Esc twice');

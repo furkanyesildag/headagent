@@ -232,9 +232,33 @@ export function makeEngine({ env = process.env, manifest = null, overrides = {} 
       confirmTimeoutMs: Number(c.confirmTimeoutMs) || 30_000,
     };
   };
+  // The agents you already use (Claude Code, Codex): installed? wired to headagent over MCP?
+  // Either one can be the screen agent's brain with no API key (it runs on your sign-in).
+  const SIGNIN_AGENTS = ['claude', 'codex'];
+  async function agents() {
+    const { CLIENTS } = await import('../setup.js');
+    const { onPath } = await import('../runners.js');
+    return SIGNIN_AGENTS.map((id) => {
+      const c = CLIENTS.find((x) => x.id === id);
+      let wired = false;
+      try { wired = Boolean(c?.wired()); } catch { /* a broken config file reads as not wired */ }
+      return { id, label: c?.label || id, installed: onPath(id), wired };
+    });
+  }
   return {
     version: VERSION,
-    status: () => screenStatus({ env, manifest }),
+    status: async () => ({ ...(await screenStatus({ env, manifest })), agents: await agents() }),
+    agents,
+    /** Wire headagent's MCP server into these agents: what `headagent setup --agent claude,codex` does. */
+    async connectAgents(ids) {
+      const only = (Array.isArray(ids) ? ids : []).filter((id) => SIGNIN_AGENTS.includes(id));
+      if (!only.length) throw Object.assign(new Error('Say which agents to connect: claude, codex.'), { status: 400 });
+      const { setup, CLIENTS } = await import('../setup.js');
+      const present = only.filter((id) => CLIENTS.find((c) => c.id === id)?.detect());
+      if (!present.length) throw Object.assign(new Error('Neither Claude Code nor Codex is installed here.'), { status: 400 });
+      const { results } = setup({ only: present });
+      return { results: results.map(({ id, label, status, detail }) => ({ id, label, status, detail })), agents: await agents() };
+    },
     settings: current,
     updateSettings(patch = {}) {
       const bad = (m) => Object.assign(new Error(m), { status: 400 });

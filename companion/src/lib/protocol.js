@@ -199,6 +199,8 @@ export class ScreenClient extends EventEmitter {
 
   health() { return this.request('GET', '/v1/health', { timeoutMs: 3_000 }); }
   doctor() { return this.request('GET', '/v1/doctor'); }
+  /** Wire headagent's MCP server into Claude Code / Codex (what `headagent setup` does). */
+  connectAgents(agents) { return this.request('POST', '/v1/agents/connect', { body: { agents }, timeoutMs: 60_000 }); }
   getSettings() { return this.request('GET', '/v1/settings'); }
   setSettings(patch) { return this.request('POST', '/v1/settings', { body: patch }); }
   observe() { return this.request('GET', '/v1/observe', { timeoutMs: 30_000 }); }

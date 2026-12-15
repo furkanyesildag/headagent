@@ -2,7 +2,7 @@
 // against the real brain server and engine, on the fake screen with a scripted model: the two
 // sides were written from the spec, this checks they agree. Never the real screen or a real model.
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -61,6 +61,37 @@ test('companion client ↔ brain server: task, confirmation over the socket, voi
   } finally {
     client.close();
     await srv.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('setup connects your agents over MCP: status shows installed / wired, connect wires only what is installed', { skip: process.platform === 'win32' && 'uses a shell script as a fake claude' }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'headagent-agents-'));
+  const bin = join(dir, 'bin');
+  mkdirSync(bin);
+  // A fake `claude` whose `mcp add` writes what the real one would (setup points HOME at HEADAGENT_HOME).
+  writeFileSync(join(bin, 'claude'), '#!/bin/sh\nprintf \'{"mcpServers":{"headagent":{"command":"headagent","args":["mcp"]}}}\' > "$HOME/.claude.json"\n');
+  chmodSync(join(bin, 'claude'), 0o755);
+  const saved = { HOME_: process.env.HEADAGENT_HOME, PATH: process.env.PATH, CODEX_HOME: process.env.CODEX_HOME };
+  process.env.HEADAGENT_HOME = dir; // setup reads the process environment
+  process.env.PATH = bin; // only the fake claude; no codex
+  delete process.env.CODEX_HOME;
+  const env = { ...process.env, HEADAGENT_SCREEN_DRIVER: 'fake', HEADAGENT_SCREEN_MODEL: 'fake:' };
+  const token = 'agents-test-token';
+  const srv = await startServer({ engine: makeEngine({ env }), host: '127.0.0.1', port: 0, token, log: () => {} });
+  const client = new ScreenClient({ port: srv.port, getToken: () => token });
+  try {
+    const before = (await client.doctor()).agents;
+    assert.deepEqual(before.map((a) => [a.id, a.installed, a.wired]), [['claude', true, false], ['codex', false, false]]);
+    const r = await client.connectAgents(['claude', 'codex', 'rm -rf']);
+    assert.deepEqual(r.results.map((x) => [x.id, x.status]), [['claude', 'added']]);
+    assert.deepEqual(r.agents.map((a) => [a.id, a.wired]), [['claude', true], ['codex', false]]);
+    await assert.rejects(client.connectAgents(['nope']), (e) => e.status === 400);
+  } finally {
+    await srv.close();
+    if (saved.HOME_ === undefined) delete process.env.HEADAGENT_HOME; else process.env.HEADAGENT_HOME = saved.HOME_;
+    process.env.PATH = saved.PATH;
+    if (saved.CODEX_HOME !== undefined) process.env.CODEX_HOME = saved.CODEX_HOME;
     rmSync(dir, { recursive: true, force: true });
   }
 });

@@ -418,6 +418,10 @@ export async function startServer({ engine, host = '127.0.0.1', port = 8765, tok
   const ROUTES = [
     ['GET', /^\/v1\/health$/, () => health()],
     ['GET', /^\/v1\/doctor$/, () => engine.status()],
+    ['POST', /^\/v1\/agents\/connect$/, async (req) => {
+      if (!engine.connectAgents) throw httpError(404, 'Not supported.');
+      return engine.connectAgents((await readJson(req)).agents);
+    }],
     ['GET', /^\/v1\/settings$/, () => settings()],
     ['POST', /^\/v1\/settings$/, (req) => postSettings(req)],
     ['GET', /^\/v1\/observe$/, (req, res) => observe(req, res)],

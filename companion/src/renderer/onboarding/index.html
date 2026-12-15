@@ -8,99 +8,165 @@
   <link rel="stylesheet" href="onboarding.css">
   <script type="module" src="onboarding.js"></script>
 </head>
-<body>
-  <div class="shell">
-    <nav class="side">
-      <div class="brand">
-        <svg class="logo" viewBox="22 10 80 106" aria-hidden="true"><path d="M44 48 V102 M44 86 Q44 66 66 66 Q88 66 88 86 V102" fill="none" stroke="currentColor" stroke-width="15" stroke-linecap="round"/><circle cx="44" cy="25" r="14" class="logo-dot"/></svg>
-        <span>headagent</span>
-      </div>
-      <ol class="nav" id="nav">
-        <li data-step="welcome">Welcome</li>
-        <li data-step="permissions">Permissions</li>
-        <li data-step="model">Model</li>
-        <li data-step="live">Live input</li>
-        <li data-step="try">Try it</li>
-        <li data-step="done">Done</li>
-      </ol>
-      <div class="side-foot">
-        <span class="dot" id="connDot"></span><span id="connLabel">Connecting…</span>
-      </div>
-    </nav>
+<body class="onb">
+  <!-- The stage: slow aurora light, a fine grain and the companion orb that travels with you. -->
+  <div class="sky" aria-hidden="true">
+    <div class="aurora a1"></div><div class="aurora a2"></div><div class="aurora a3"></div>
+    <div class="grain"></div>
+  </div>
+  <div class="buddy" id="buddy" aria-hidden="true"><span class="b-halo"></span><span class="b-rings"><i></i><i></i><i></i></span><svg class="cur" viewBox="0 0 30 30"><path d="M4 3 L25 13.2 L15.4 15.6 L11.2 25.6 Z"/></svg></div>
+  <div id="trail" aria-hidden="true"></div>
 
-    <main class="content">
-      <!-- 1. Welcome -->
-      <section class="step" data-step="welcome">
-        <div class="hero">
-          <div class="hero-mark" aria-hidden="true"><span></span></div>
-          <h1>Talk, it clicks.</h1>
-          <p class="lead">Tell headagent what you want done on your screen. It looks, shows you where it is about to act with a small companion cursor, and does it. Anything that sends, buys or deletes waits for you.</p>
-        </div>
-        <ul class="points">
-          <li><b>Hold <span class="kbd" data-hotkey>Ctrl+Space</span> and talk.</b> Let go and it starts.</li>
-          <li><b>You stay in charge.</b> Move the mouse to take over; press <span class="kbd">Esc</span> twice to stop everything.</li>
-          <li><b>Dry runs first.</b> Until you turn on live input, it only shows what it would do.</li>
-        </ul>
-      </section>
+  <header class="top">
+    <div class="brand">
+      <svg class="logo" viewBox="22 10 80 106" aria-hidden="true"><path d="M44 48 V102 M44 86 Q44 66 66 66 Q88 66 88 86 V102" fill="none" stroke="currentColor" stroke-width="15" stroke-linecap="round"/><circle cx="44" cy="25" r="14" class="logo-dot"/></svg>
+      <span>headagent</span>
+    </div>
+    <ol class="nav" id="nav" aria-label="Setup steps">
+      <li data-step="welcome"><span>Welcome</span></li>
+      <li data-step="permissions"><span>Access</span></li>
+      <li data-step="model"><span>Model</span></li>
+      <li data-step="live"><span>Control</span></li>
+      <li data-step="try"><span>Try it</span></li>
+      <li data-step="done"><span>Ready</span></li>
+    </ol>
+    <div class="conn"><span class="dot" id="connDot"></span><span id="connLabel">Connecting…</span></div>
+    <div class="winctl" id="winctl">
+      <button class="wc" id="wcMin" aria-label="Minimize"><svg viewBox="0 0 10 10"><path d="M1.5 5h7"/></svg></button>
+      <button class="wc close" id="wcClose" aria-label="Close"><svg viewBox="0 0 10 10"><path d="M2 2l6 6M8 2l-6 6"/></svg></button>
+    </div>
+  </header>
 
-      <!-- 2. Permissions -->
-      <section class="step" data-step="permissions" hidden>
-        <h2>What this computer needs</h2>
-        <p class="muted">The screen agent sees the screen and uses the mouse and keyboard through what your system offers. Here is what is missing, if anything.</p>
-        <div class="card" id="serverCard">
-          <div class="row-line">
-            <span class="dot" id="srvDot"></span>
-            <div class="grow"><b>headagent</b><div class="muted small" id="srvText">Checking…</div></div>
-            <button id="srvRetry">Retry</button>
+  <main class="stage" id="stage">
+    <!-- 1. Welcome -->
+    <section class="step welcome" data-step="welcome">
+      <div class="split">
+        <div class="copy">
+          <p class="eyebrow">The screen agent</p>
+          <h1 class="display">Talk.<br><span class="shine">It clicks.</span></h1>
+          <p class="lead">Say what you want done. headagent looks at your screen, shows you where it is about to act, and does it. Anything that sends, buys or deletes waits for your OK.</p>
+          <div class="chips">
+            <span class="chip"><span class="kbd" data-hotkey>Ctrl+Space</span> hold to talk</span>
+            <span class="chip"><span class="kbd">Esc</span><span class="kbd">Esc</span> stops everything</span>
+            <span class="chip"><i class="ic shield"></i> dry runs until you say so</span>
           </div>
         </div>
-        <div class="list" id="perms"></div>
-        <p class="faint small" id="permsNote"></p>
-      </section>
 
-      <!-- 3. Model -->
-      <section class="step" data-step="model" hidden>
-        <h2>Pick the model that looks at your screen</h2>
-        <p class="muted">Screenshots go to this model. Use a local one when your screen shows what must not leave this computer.</p>
+        <!-- A tiny film of what it does: you speak, the companion flies to Send, it waits for you. -->
+        <div class="film" aria-hidden="true">
+          <div class="mock">
+            <div class="mock-bar"><i></i><i></i><i></i><span>New message</span></div>
+            <div class="mock-body">
+              <div class="mline"><em>To</em><span class="fill w60"></span></div>
+              <div class="mline"><em>Subject</em><span class="fill w40"></span></div>
+              <div class="mtext"><span class="fill w90"></span><span class="fill w80"></span><span class="fill w50"></span></div>
+              <div class="mfoot"><span class="send">Send</span></div>
+            </div>
+          </div>
+          <div class="said"><span class="wave"><i></i><i></i><i></i><i></i><i></i></span>“Send the draft to Dana”</div>
+          <div class="ghost-cursor"><span class="ripple"></span><svg class="cur" viewBox="0 0 30 30"><path d="M4 3 L25 13.2 L15.4 15.6 L11.2 25.6 Z"/></svg></div>
+          <div class="pill"><b>Send</b> waits for you<span class="pill-ok">OK</span></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 2. Permissions -->
+    <section class="step" data-step="permissions" hidden>
+      <div class="headrow">
+        <div>
+          <p class="eyebrow">Step 1 · Access</p>
+          <h2>Let it see, and lend it a hand</h2>
+          <p class="sub">It sees the screen and uses the mouse and keyboard through what your system offers. This list checks itself while you fix things.</p>
+        </div>
+        <div class="vig v-see"><div class="v-win"><span></span><span></span><span></span><span class="v-btn"></span></div><i class="br tl"></i><i class="br tr"></i><i class="br bl"></i><i class="br br2"></i><div class="v-scan"></div></div>
+      </div>
+      <div class="glass row-line server" id="serverCard">
+        <span class="dot" id="srvDot"></span>
+        <div class="grow"><b>The brain</b><div class="muted small" id="srvText">Checking…</div></div>
+        <button class="soft" id="srvRetry">Retry</button>
+      </div>
+      <div class="list" id="perms"></div>
+      <p class="faint small" id="permsNote"></p>
+    </section>
+
+    <!-- 3. Model -->
+    <section class="step" data-step="model" hidden>
+      <div class="headrow">
+        <div>
+          <p class="eyebrow">Step 2 · Model</p>
+          <h2>Pick the eyes</h2>
+          <p class="sub">Use the agents you already have, the way the rest of headagent does: no API key, it runs on your Claude Code or Codex sign-in.</p>
+        </div>
+        <div class="vig v-chips"><span class="c1" data-logo="claude">Claude Code</span><span class="c2" data-logo="openai">Codex</span><span class="c3" data-logo="gemini">Gemini</span><span class="c4" data-logo="ollama">Local</span><span class="c5" data-logo="openrouter">OpenRouter</span></div>
+      </div>
+
+      <div class="agents" id="agents" role="radiogroup" aria-label="Your agents"></div>
+
+      <div class="glass mcp" id="mcpRow">
+        <span class="mcp-ic" aria-hidden="true"><svg viewBox="0 0 18 18"><path d="M6 12l6-6 M4.5 9.5l-1 1a2.5 2.5 0 0 0 3.5 3.5l1-1 M9.5 4.5l1-1a2.5 2.5 0 0 1 3.5 3.5l-1 1"/></svg></span>
+        <div class="grow">
+          <b id="mcpTitle">Connected over MCP</b>
+          <div class="small muted" id="mcpText">Checking…</div>
+        </div>
+        <button class="soft" id="mcpBtn" hidden>Connect</button>
+      </div>
+
+      <details class="more keyed" id="keyed">
+        <summary>Or use an API key: faster, billed per use</summary>
         <div class="vendors" id="vendors" role="radiogroup" aria-label="Model provider"></div>
-        <div class="card form" id="modelForm">
-          <label class="field" id="modelField">
-            <span>Model</span>
-            <input type="text" id="modelName" list="modelList" placeholder="model name" spellcheck="false">
-            <datalist id="modelList"></datalist>
-          </label>
-          <label class="field" id="keyField">
-            <span>API key <a id="keyLink">Get a key</a></span>
-            <input type="password" id="apiKey" placeholder="Paste your key" spellcheck="false" autocomplete="off">
-            <small class="faint" id="keyNote"></small>
-          </label>
+        <div class="glass form" id="modelForm">
+          <div class="form-grid">
+            <label class="field" id="modelField">
+              <span>Model</span>
+              <input type="text" id="modelName" list="modelList" placeholder="model name" spellcheck="false">
+              <datalist id="modelList"></datalist>
+            </label>
+            <label class="field" id="keyField">
+              <span>API key <a id="keyLink">Get a key ↗</a></span>
+              <input type="password" id="apiKey" placeholder="Paste your key" spellcheck="false" autocomplete="off">
+            </label>
+          </div>
           <div class="form-row">
-            <span class="small" id="modelMsg"></span>
+            <small class="faint grow" id="keyNote"></small>
             <button class="primary" id="saveModel">Use this model</button>
           </div>
         </div>
-      </section>
+      </details>
+      <p class="small" id="modelMsg"></p>
+    </section>
 
-      <!-- 4. Live input -->
-      <section class="step" data-step="live" hidden>
-        <h2>Live input</h2>
-        <p class="muted">Off, every task is a dry run: it plans on your real screen and the companion shows where it would act, without clicking or typing. On, you pick how it acts:</p>
-        <div class="modes">
-          <div class="mode"><b>Dry-run</b><span>Shows where it would act. Nothing is clicked or typed.</span></div>
-          <div class="mode"><b>Background</b><span>Works inside one app you name, through its accessibility API. Your pointer stays yours and another app can stay in front.</span></div>
-          <div class="mode"><b>Drive</b><span>Uses the real mouse and keyboard, like a person. Touch the mouse or keyboard and it stops and gives you the screen back.</span></div>
+    <!-- 4. Live input -->
+    <section class="step" data-step="live" hidden>
+      <p class="eyebrow">Step 3 · Control</p>
+      <h2>How far may it go?</h2>
+      <p class="sub">Off, every task is a dry run: the companion shows where it would act. On, you choose per task how it acts.</p>
+      <div class="modes">
+        <div class="mode m-dry"><div class="art"><span class="g-cursor dashed"></span><span class="g-target"></span></div><b>Dry-run</b><span>Shows where it would act. Nothing is clicked or typed.</span></div>
+        <div class="mode m-bg"><div class="art"><span class="g-win"><span class="g-cursor small"></span></span><span class="g-cursor mine"></span></div><b>Background</b><span>Works inside one app you name. Your pointer stays yours.</span></div>
+        <div class="mode m-drive"><div class="art"><span class="g-cursor solid"></span><span class="g-keys"><i></i><i></i><i></i><i></i></span></div><b>Drive</b><span>The real mouse and keyboard. Touch either and it hands the screen back.</span></div>
+      </div>
+      <div class="glass live-card">
+        <label class="switch big"><input type="checkbox" id="liveToggle"><span>Allow live input</span></label>
+        <p class="small muted" id="liveNote">Sends, deletes, purchases, closing apps and destructive commands always wait for you. Locking the screen and Ctrl+Alt+Delete are never sent.</p>
+      </div>
+
+      <div class="glass ptt" id="ptt">
+        <div class="ptt-keys" id="pttKeys"></div>
+        <div class="grow">
+          <b>Push to talk · try holding it here</b>
+          <div class="small muted" id="hotkeyNote"></div>
         </div>
-        <div class="card">
-          <label class="switch big"><input type="checkbox" id="liveToggle"><span>Allow live input</span></label>
-          <p class="small muted" id="liveNote">Sends, deletes, purchases, closing apps and destructive commands always wait for you. Locking the screen and Ctrl+Alt+Delete are never sent.</p>
-        </div>
-        <div class="card form">
+        <div class="meter" id="pttMeter" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+      </div>
+
+      <details class="more">
+        <summary>More settings</summary>
+        <div class="form">
           <label class="field inline">
-            <span>Push to talk</span>
+            <span>Push-to-talk key</span>
             <input type="text" id="hotkey" spellcheck="false">
-            <button id="saveHotkey">Save</button>
+            <button class="soft" id="saveHotkey">Save</button>
           </label>
-          <small class="faint" id="hotkeyNote"></small>
           <label class="field inline">
             <span>When idle, the companion</span>
             <select id="idleMode"><option value="follow">follows your cursor</option><option value="hide">hides</option></select>
@@ -108,48 +174,53 @@
           <label class="field inline">
             <span>headagent path</span>
             <input type="text" id="haPath" placeholder="found automatically" spellcheck="false">
-            <button id="savePath">Save</button>
+            <button class="soft" id="savePath">Save</button>
           </label>
         </div>
-      </section>
+      </details>
+    </section>
 
-      <!-- 5. Try it -->
-      <section class="step" data-step="try" hidden>
-        <h2>Try it on your real screen</h2>
-        <p class="muted">A dry run: it looks at your screen and looks for a search field. Watch the companion aim at it. Nothing is clicked or typed.</p>
-        <div class="card">
+    <!-- 5. Try it -->
+    <section class="step" data-step="try" hidden>
+      <p class="eyebrow">Step 4 · Try it</p>
+      <h2>Watch it think, on your real screen</h2>
+      <p class="sub">A dry run: it looks at your screen and finds the search field. Watch the companion aim at it. Nothing is clicked or typed.</p>
+      <div class="glass tryc" id="tryCard">
+        <div class="scope" aria-hidden="true"><div class="scope-grid"></div><div class="sweep"></div><div class="blip"></div><span class="tag">DRY RUN</span></div>
+        <div class="grow">
           <div class="row-line">
-            <div class="grow"><b>“Find the search field”</b><div class="muted small" id="tryStatus">Ready</div></div>
+            <div class="grow"><b class="quote">“Find the search field”</b><div class="muted small" id="tryStatus">Ready</div></div>
             <button class="primary" id="tryBtn">Run the dry run</button>
-            <button id="tryStop" hidden>Stop</button>
+            <button class="soft" id="tryStop" hidden>Stop</button>
           </div>
           <ol class="steps" id="trySteps"></ol>
           <div class="task-out" id="tryOut" hidden></div>
         </div>
-      </section>
+      </div>
+    </section>
 
-      <!-- 6. Done -->
-      <section class="step" data-step="done" hidden>
-        <div class="hero">
-          <div class="hero-mark done" aria-hidden="true"><span></span></div>
-          <h1>You are set.</h1>
-          <p class="lead">headagent lives in your menu bar / tray. Open it to type a task, or just hold the hotkey and say it.</p>
+    <!-- 6. Done -->
+    <section class="step finale" data-step="done" hidden>
+      <div class="burst" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+      <div class="center">
+        <p class="eyebrow">All set</p>
+        <h1 class="display">You talk.<br><span class="shine">It handles the clicks.</span></h1>
+        <p class="lead">headagent lives in your menu bar / tray. Open it to type a task, or just hold the key and say it.</p>
+        <div class="cheats">
+          <div class="cheat"><span class="kbd big" data-hotkey>Ctrl+Space</span><span>hold to talk</span></div>
+          <div class="cheat"><span><span class="kbd big">Esc</span> <span class="kbd big">Esc</span></span><span>stop everything</span></div>
+          <div class="cheat"><span class="kbd big">Mouse</span><span>move it to take over</span></div>
         </div>
-        <ul class="points">
-          <li><span class="kbd" data-hotkey>Ctrl+Space</span> hold to talk</li>
-          <li><span class="kbd">Esc</span> <span class="kbd">Esc</span> stop everything</li>
-          <li>Move the mouse while it drives: it stops and the screen is yours</li>
-        </ul>
-        <p class="faint small">You can come back here any time from the popover’s settings button.</p>
-      </section>
+        <p class="faint small">Come back here any time from the popover’s settings button.</p>
+      </div>
+    </section>
+  </main>
 
-      <footer class="foot">
-        <button id="back">Back</button>
-        <span class="grow"></span>
-        <button class="ghost" id="skip">Skip setup</button>
-        <button class="primary" id="next">Get started</button>
-      </footer>
-    </main>
-  </div>
+  <footer class="foot">
+    <button class="ghost" id="back">← Back</button>
+    <span class="grow"></span>
+    <button class="ghost" id="skip">Skip setup</button>
+    <button class="cta" id="next"><span id="nextLabel">Get started</span><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10M9 4l4 4-4 4"/></svg></button>
+  </footer>
 </body>
 </html>
