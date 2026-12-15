@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>headagent screen agent: the film</title>
+  <link rel="stylesheet" href="film.css">
+  <script src="film.js" defer></script>
+</head>
+<body>
+  <!-- The film's stage. #screen is a made-up desktop; the companion on it (cursor, trail, captions,
+       confirmation pills) is the app's real overlay page in an iframe. #rig is the camera. -->
+  <div class="backdrop"><div class="bloom" id="bloom"></div></div>
+
+  <div class="rig" id="rig">
+    <div class="glow" id="glow"></div>
+    <div class="screen" id="screen">
+      <div class="bar"><span class="bar-app" id="barApp">Tasks</span><span class="grow"></span><span>Wi-Fi</span><span>100%</span><span>Tue 10:24</span></div>
+
+      <!-- 1. the hero: a task list and a mail draft -->
+      <section class="scene" id="s-main">
+        <div class="win tasks">
+          <div class="chrome"><i></i><i></i><i></i><div class="url">tasks.acme.dev/launch-week</div></div>
+          <div class="page">
+            <h1>Launch week</h1>
+            <p class="meta" id="meta">3 open · due Friday</p>
+            <div class="add">
+              <div class="input" id="newTask"><span class="ph">New task…</span><span id="typed"></span><span class="caret"></span></div>
+              <button class="btn" id="addBtn">Add</button>
+            </div>
+            <ul class="list" id="list">
+              <li id="t1"><span class="box"></span><span class="txt">Review PR #42: retry banner</span><span class="tag code">code</span></li>
+              <li id="t2"><span class="box"></span><span class="txt">Write the release notes</span><span class="tag docs">docs</span></li>
+              <li id="t3"><span class="box"></span><span class="txt">Update the pricing page</span><span class="tag web">web</span></li>
+            </ul>
+          </div>
+        </div>
+        <div class="win mail" id="mail">
+          <div class="chrome"><i></i><i></i><i></i><div class="ttl">Weekly update</div></div>
+          <div class="mailbody">
+            <div class="mrow"><em>To</em><b>Dana Ruiz</b><span class="addr">dana@acme.dev</span></div>
+            <div class="mrow"><em>Subject</em><span>Weekly update: launch week</span></div>
+            <div class="mtext">
+              <p>Hi Dana,</p>
+              <p>Launch is on track. The retry banner is reviewed, the release notes go out Thursday and the demo is on the list.</p>
+              <p>Sam</p>
+            </div>
+            <div class="mfoot"><span class="hint">Draft saved</span><button class="btn send" id="sendBtn">Send</button></div>
+          </div>
+          <div class="sent"><b>Sent</b><span>Weekly update to Dana Ruiz</span></div>
+        </div>
+        <div class="hud" id="hud">
+          <div class="said" id="said"><span id="saidText"></span></div>
+          <div class="hud-row">
+            <span class="cap">Ctrl</span><span class="cap">Space</span>
+            <span class="hud-label" id="hudLabel">Hold to talk</span>
+            <span class="wave"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>
+          </div>
+        </div>
+      </section>
+
+      <!-- 2. the companion, close up: an empty desktop -->
+      <section class="scene" id="s-macro"></section>
+
+      <!-- 3. a checkout: anything risky waits -->
+      <section class="scene" id="s-shop">
+        <div class="win shop">
+          <div class="chrome"><i></i><i></i><i></i><div class="url">northwind.shop/checkout</div></div>
+          <div class="page">
+            <h1>Checkout</h1>
+            <p class="meta">Northwind Supply · ships Monday</p>
+            <ul class="items">
+              <li><span class="thumb a"></span><span class="txt"><b>Ergo chair, graphite</b><small>Qty 2</small></span><span class="amt">$798.00</span></li>
+              <li><span class="thumb b"></span><span class="txt"><b>Standing desk frame</b><small>Qty 1</small></span><span class="amt">$449.00</span></li>
+              <li><span class="thumb c"></span><span class="txt"><b>Express shipping</b><small>2 business days</small></span><span class="amt">$24.00</span></li>
+            </ul>
+            <div class="total"><span>Total</span><b>$1,271.00</b></div>
+            <div class="shop-foot"><span class="hint">Visa ending 4242</span><button class="btn big" id="orderBtn">Place order</button></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 4. a document it is writing: you take over -->
+      <section class="scene" id="s-doc">
+        <div class="win doc">
+          <div class="chrome"><i></i><i></i><i></i><div class="ttl">Release notes — v2.4</div></div>
+          <div class="page docpage">
+            <h1>v2.4 release notes</h1>
+            <p class="meta">Draft · edited just now</p>
+            <div class="doctext" id="doctext"><span id="docTyped"></span><span class="caret on"></span></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 5. one app, in the background: a chat app and your own notes -->
+      <section class="scene" id="s-apps">
+        <div class="win chat" id="chat">
+          <div class="chrome"><i></i><i></i><i></i><div class="ttl">Chat — #launch</div></div>
+          <div class="chatbody">
+            <aside class="side">
+              <div class="me" id="statusBtn" data-ax="Status"><span class="av">S</span><span class="who"><b>Sam</b><small id="statusText"><i class="dot" id="statusDot"></i>Active</small></span></div>
+              <div class="chan" data-ax="Channel">#general</div>
+              <div class="chan on" data-ax="Channel">#launch</div>
+              <div class="chan" data-ax="Channel">#design</div>
+              <div class="chan" data-ax="Channel">#random</div>
+              <div class="menu" id="statusMenu">
+                <div class="mi" data-ax="Menu item"><i class="dot g"></i>Active</div>
+                <div class="mi" id="focusItem" data-ax="Menu item"><i class="dot p"></i>Focus</div>
+                <div class="mi" data-ax="Menu item"><i class="dot y"></i>Away</div>
+                <div class="sep"></div>
+                <div class="mi until" id="untilItem" data-ax="Menu item">Until 3:00 PM</div>
+              </div>
+            </aside>
+            <main class="msgs">
+              <div class="msg"><span class="av b">D</span><div><b>Dana</b><p>Is the demo recorded?</p></div></div>
+              <div class="msg"><span class="av c">L</span><div><b>Lee</b><p>Pricing page is live 🎉</p></div></div>
+              <div class="compose" data-ax="Text field">Message #launch</div>
+            </main>
+          </div>
+        </div>
+        <div class="win notes" id="notes">
+          <div class="chrome"><i></i><i></i><i></i><div class="ttl">Notes</div></div>
+          <div class="page docpage">
+            <h1>Thursday</h1>
+            <div class="doctext" id="notesText"><span id="notesTyped"></span><span class="caret on"></span></div>
+          </div>
+        </div>
+        <div class="seen" id="seen"></div>
+      </section>
+
+      <!-- 6. your coding agent uses the screen: a terminal and the app it checks -->
+      <section class="scene" id="s-dash">
+        <div class="win term">
+          <div class="chrome dark"><i></i><i></i><i></i><div class="ttl">Terminal — my-app</div></div>
+          <div class="termbody" id="term"></div>
+        </div>
+        <div class="win browser">
+          <div class="chrome"><i></i><i></i><i></i><div class="url">localhost:3000</div></div>
+          <div class="page login" id="login">
+            <div class="brandmark">◆ Orbit</div>
+            <h1>Log in</h1>
+            <label>Username</label><div class="input" id="user"><span id="userTyped"></span></div>
+            <label>Password</label><div class="input" id="pass"><span id="passTyped"></span></div>
+            <button class="btn wide" id="loginBtn">Log in</button>
+          </div>
+          <div class="page dash" id="dash">
+            <div class="dhead"><h1>Projects</h1><span class="count">3</span></div>
+            <div class="cards">
+              <div class="pc"><i class="pa"></i><b>Atlas</b><small>Updated 2 h ago</small></div>
+              <div class="pc"><i class="pb"></i><b>Beacon</b><small>Updated yesterday</small></div>
+              <div class="pc"><i class="pcc"></i><b>Comet</b><small>Updated Monday</small></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <div class="flash" id="flash"></div>
+      <iframe id="overlay" title="companion overlay"></iframe>
+      <div class="ring" id="ring"></div>
+      <div class="you" id="you"><svg viewBox="0 0 24 24"><path d="M5 2 L5 19 L9.5 15 L12.5 22 L15.5 20.7 L12.6 14 L18.5 14 Z"/></svg></div>
+    </div>
+  </div>
+
+  <!-- film graphics, on top of the stage -->
+  <div class="head" id="head"><h2 id="headH"></h2><p id="headP"></p></div>
+  <div class="tag-label" id="label"></div>
+  <div class="keys" id="keys"><span class="key" id="esc1">esc</span><span class="key" id="esc2">esc</span></div>
+  <div class="verify" id="verify">
+    <div class="vhead"><span class="vicon">✓</span><b>Checked on a fresh screenshot</b></div>
+    <div class="vrow"><i>✓</i>“Record the demo” is on the list</div>
+    <div class="vrow"><i>✓</i>PR review is ticked off</div>
+    <div class="vrow"><i>✓</i>Weekly update sent to Dana</div>
+  </div>
+  <div class="card" id="card"><div class="card-in" id="cardIn"></div></div>
+</body>
+</html>
