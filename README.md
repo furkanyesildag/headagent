@@ -257,9 +257,9 @@ Only the team's changes go into the commit. headagent snapshots your working tre
 
 ## Screen agent: talk, it clicks
 
-<a href="https://furkanyesildag.github.io/headagent/assets/screen-agent.mp4"><img src="https://furkanyesildag.github.io/headagent/assets/screen-agent.gif" alt="headagent's screen agent: you hold Ctrl+Space and say “Add Record the demo to my launch list, tick off the PR review, then send Dana the weekly update”. The companion cursor flies to the task field, types, clicks Add, ticks off the review, then flies to Send and asks first; you press Now, the email goes out and it reports what it did." width="100%"></a>
+https://github.com/user-attachments/assets/1450d658-76cd-46e3-ab86-6e3d9db108b2
 
-<sub>The companion in this video (the cursor, its trail and click rings, the captions and the confirmation pill) is the app's real overlay, sent the same messages the app sends it during a task; the desktop under it is a made-up one and no model was called (<code>companion/scripts/video.mjs</code>). Click it for the <a href="https://furkanyesildag.github.io/headagent/assets/screen-agent.mp4">full-quality video</a>.</sub>
+<sub>The companion in this video (the cursor, its trail and click rings, the captions and the confirmation pill) is the app's real overlay, sent the same messages the app sends it during a task; the desktop under it is a made-up one and no model was called (<code>companion/scripts/video.mjs</code>). Not playing here? <a href="https://furkanyesildag.github.io/headagent/assets/screen-agent.gif">GIF</a> · <a href="https://furkanyesildag.github.io/headagent/assets/screen-agent.mp4">MP4</a></sub>
 
 Some work only shows on a screen: the page your team just changed, a desktop app, a settings dialog, an email that still has to go out. **Hold <kbd>Ctrl</kbd>+<kbd>Space</kbd> and say it.** headagent's screen agent looks at the screen, shows you where it is about to act with a small companion cursor, clicks and types, looks again, and tells you what it did. Anything that sends, buys or deletes waits for your OK. It runs on Linux, macOS and Windows.
 
