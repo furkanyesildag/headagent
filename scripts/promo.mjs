@@ -15,6 +15,7 @@ import { App, homeScreen } from '../src/app.js';
 import { frameLines } from '../src/intro.js';
 import { box, cut, PALETTE, theme, VENDORS } from '../src/theme.js';
 import { demoRun, renderDashboard, renderDetail, selectables } from '../src/tui.js';
+import { VERSION } from '../src/version.js';
 
 const COLS = 118;
 const ROWS = 32;
@@ -35,13 +36,14 @@ const agents = [
   { id: 'codex', label: 'Codex CLI', status: 'ready', version: '0.175', detail: 'signed in with ChatGPT', at: 850 },
   { id: 'antigravity', label: 'Antigravity', status: 'ready', version: '1.5', detail: '80% of weekly quota left', at: 1150 },
   { id: 'opencode', label: 'OpenCode', status: 'ready', version: '1.18', detail: 'local model via vLLM', at: 1000 },
+  { id: 'copilot', label: 'Copilot CLI', status: 'ready', version: '1.0', detail: 'GitHub account', at: 1250 },
 ];
-for (let t = 0; t <= 1500; t += 50) add(pad(['', ...frameLines(t, { first: true, agents, version: '0.6.0', width: COLS, T })]), 50);
-add(pad(['', ...frameLines(1600, { first: true, agents, version: '0.6.0', width: COLS, T })]), 900);
+for (let t = 0; t <= 1500; t += 50) add(pad(['', ...frameLines(t, { first: true, agents, version: VERSION, width: COLS, T })]), 50);
+add(pad(['', ...frameLines(1600, { first: true, agents, version: VERSION, width: COLS, T })]), 900);
 
 // 3. the home screen
 const out = { columns: COLS + 1, rows: ROWS, write() {}, on() {}, off() {} };
-const app = new App('/home/you/my-app', { version: '0.6.0', out, input: { isTTY: false } });
+const app = new App('/home/you/my-app', { version: VERSION, out, input: { isTTY: false } });
 app.data.runs = () => [];
 app.data.branch = () => 'main';
 app.data.agents = () => agents.map((a) => ({ ...a, installed: true }));
@@ -64,14 +66,14 @@ wiz[wiz.length - 1] = `${T.accent('›')} ${goal}`;
 wiz.push('', `${step(2, 'Who leads?')} ${T.muted('it plans, assigns and reviews')}  ${T.accent('Claude Code · claude-fable-5-2')}`); show(700);
 wiz.push('', `${step(3, 'Who is on the team?')}  ${T.accent('Codex CLI · gpt-6-luna, Antigravity · gemini-4-hydrogen-medium, OpenCode · ollama/qwen2.5-coder:14b')}`); show(800);
 wiz.push('', `${step(4, 'An auditor?')} ${T.muted('a second opinion on the lead\'s result')}  ${T.accent('Codex CLI · gpt-6-luna')}`); show(600);
-wiz.push('', step(5, 'How should they work?'), `${T.accent('?')} ${T.bold('Let the writers work at the same time, each in its own git worktree?')} ${T.faint('Y/n')} y`, `${T.accent('?')} ${T.bold('Let the lead ask you about the goal first, so nothing is guessed?')} ${T.faint('Y/n')} y`); show(800);
+wiz.push('', step(5, 'How should they work?'), `${T.accent('?')} ${T.bold('Let the writers work at the same time, each in its own git worktree?')} ${T.faint('Y/n')} y`, `${T.accent('?')} ${T.bold('Let the lead ask you about the goal first, so nothing is guessed?')} ${T.faint('Y/n')} y`, `${T.accent('?')} ${T.bold('Do you approve the lead\'s plan before anyone works?')} ${T.faint('y/N')} y`); show(1000);
 const org = [
   `${T.magenta('◎')} ${T.bold('auditor')}  ${T.vendor('codex', 'Codex CLI · gpt-6-luna')}  ${T.muted('— audits the lead\'s final result')}`,
   `${T.accent('★')} ${T.bold('lead')}  ${T.vendor('claude', 'Claude Code · claude-fable-5-2')}`,
   `${T.faint('├─')} backend  ${T.vendor('codex', 'Codex CLI · gpt-6-luna')}  ${T.faint('[write]')}`,
   `${T.faint('├─')} frontend  ${T.vendor('antigravity', 'Antigravity · gemini-4-hydrogen-medium')}  ${T.faint('[write]')}`,
   `${T.faint('└─')} docs  ${T.vendor('opencode', 'OpenCode · ollama/qwen2.5-coder:14b')}  ${T.muted('— local model')}  ${T.faint('[write]')}`,
-  '', `${T.muted('worktrees')} ${T.green('on')}  ${T.faint('·')}  ${T.muted('questions first')} ${T.green('yes')}`,
+  '', `${T.muted('worktrees')} ${T.green('on')}  ${T.faint('·')}  ${T.muted('questions first')} ${T.green('yes')}  ${T.faint('·')}  ${T.muted('I approve the plan')} ${T.green('yes')}  ${T.faint('·')}  ${T.muted('gate')} ${T.green('npm test')}`,
 ];
 wiz.push('', step(6, 'Your team'), ...box(T, { width: 92, title: T.muted(cut(goal, 80)), lines: org }));
 show(1800);
@@ -97,6 +99,15 @@ add(pad(['', `${T.bold('Brief')} ${T.muted('· agreed with lead · $0.17')}`, ''
 // 6. the live dashboard (the simulated demo team), steering, a detail view
 const demo = demoRun({ start: 0 });
 const dash = (sec, o = {}) => renderDashboard(demo.at(sec * 1000), { width: COLS, height: ROWS, color: 'truecolor', now: sec * 1000, frame: Math.round(sec * 4), interactive: true, ...o });
+// 5b. the plan waits for your OK (--approve-plan): a approves it
+{
+  const at = demo.at(5000);
+  const nodes = Object.fromEntries(Object.entries(at.run.nodes).map(([k, n]) => [k, k === 'lead' ? { ...n, status: 'waiting', task: 'waiting for you to approve the plan' } : { ...n, status: n.auditor ? n.status : 'idle', task: null }]));
+  const waiting = { ...at, demo: false, root: '/home/you/my-app', run: { ...at.run, status: 'awaiting-approval', planApproval: { status: 'pending', tasks: 3 }, nodes, tasks: (at.run.tasks || []).map((t) => ({ ...t, status: 'waiting' })) }, messages: (at.messages || []).filter((m) => m.kind === 'status' || m.kind === 'plan') };
+  const render = (o = {}) => renderDashboard(waiting, { width: COLS, height: ROWS, color: 'truecolor', now: 5000, frame: 20, interactive: true, steer: true, ...o });
+  add(render(), 2600);
+  add(render({ notice: T.green('✓ plan approved: the team starts') }), 1100);
+}
 for (let s = 0; s <= 12; s += 0.5) add(dash(s), 140);
 const pick = selectables(demo.at(13000)).findIndex((x) => x.type === 'task' && x.id === 'T1');
 add(dash(13, { selected: pick }), 900);
@@ -111,7 +122,7 @@ for (let s = 34; s <= 57; s += 0.5) add(dash(s), 110);
 add(dash(57), 1800);
 
 // 7. approve and ship
-const ship = ['', `${T.bold('Result:')} ${T.green('approved')} ${T.muted('· audit by auditor: APPROVE · $1.24')}`, '',
+const ship = ['', `${T.green('✓')} every writing task passed its gate ${T.muted('(npm test)')}`, `${T.bold('Result:')} ${T.green('approved')} ${T.muted('· audit by auditor: APPROVE · $1.24')}`, '',
   `${T.accent('?')} ${T.bold('The run is approved. Approve this output?')} ${T.faint('Y/n')} y`,
   `${T.accent('?')} ${T.bold('Commit this to a new branch?')} ${T.muted('(9 file(s) the team changed)')} ${T.faint('Y/n')} y`,
   `${T.accent('?')} ${T.bold('Push it and open a draft pull request?')} ${T.faint('y/N')} y`, '',
@@ -122,9 +133,10 @@ add(pad(ship), 2600);
 // 8. end card
 const cardW = 76;
 const card = box(T, { width: cardW, active: true, lines: [
-  '', `   ${T.pill('headagent')}   ${T.bold('Put one coding agent in charge of the others.')}`, '',
-  `   ${['claude', 'codex', 'antigravity', 'opencode'].map((a) => T.fg(VENDORS[a])(({ claude: 'Claude Code', codex: 'Codex', antigravity: 'Antigravity', opencode: 'OpenCode' })[a])).join(T.faint(' · '))}`, '',
-  `   ${T.muted('try it, no agents needed:')}`, `   ${T.fg(PALETTE.text)('npx -y github:furkanyesildag/headagent team --demo')}`, '',
+  '', `   ${T.pill('headagent')} ${T.muted(VERSION)}   ${T.bold('Your AI coding agents, working as one team.')}`, '',
+  `   ${['claude', 'codex', 'antigravity', 'opencode', 'copilot'].map((a) => T.fg(VENDORS[a])(({ claude: 'Claude Code', codex: 'Codex', antigravity: 'Antigravity', opencode: 'OpenCode', copilot: 'Copilot CLI' })[a])).join(T.faint(' · '))}`,
+  `   ${['grok', 'qwen', 'kiro', 'cline', 'goose'].map((a) => T.fg(VENDORS[a])(({ grok: 'Grok Build', qwen: 'Qwen Code', kiro: 'Kiro', cline: 'Cline', goose: 'Goose' })[a])).join(T.faint(' · '))}`, '',
+  `   ${T.muted('try it, no agents needed:')}`, `   ${T.fg(PALETTE.text)('npx headagent team --demo')}`, '',
   `   ${T.muted('github.com/furkanyesildag/headagent')}`, ''] });
 add(pad(['', '', '', '', '', '', '', ...card.map((l) => `                    ${l}`)]), 3500);
 
