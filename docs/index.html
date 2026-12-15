@@ -154,6 +154,7 @@
     <nav aria-label="Site">
       <a class="opt" href="#how">How it works</a>
       <a class="opt" href="#runs">Real runs</a>
+      <a class="opt" href="#screen">Screen agent</a>
       <a href="https://github.com/furkanyesildag/headagent#readme">Docs</a>
       <a class="opt" href="https://www.npmjs.com/package/headagent">npm</a>
       <a href="https://github.com/furkanyesildag/headagent">GitHub</a>
@@ -250,6 +251,27 @@
     <dt><kbd>q</kbd></dt><dd>Hide the dashboard. The team keeps working.</dd>
   </dl>
   <p><code>headagent top --replay</code> plays back a finished run, and <code>headagent team --demo</code> shows all of it simulated, no agents needed.</p>
+
+  <h2 id="screen">The screen agent: talk, it clicks</h2>
+  <p>Some work only shows on a screen: the page your team just changed, a desktop app, an email that still has to go out. Hold <kbd>Ctrl</kbd>+<kbd>Space</kbd> and say it. headagent looks at the screen, shows you where it is about to act with a small companion cursor, clicks and types, and tells you what it did. Anything that sends, buys or deletes waits for your OK.</p>
+</div>
+
+<div class="wide">
+  <figure>
+    <video src="assets/screen-agent.mp4" width="1280" height="800" autoplay muted loop playsinline preload="metadata" poster="assets/screen-agent-poster.jpg" aria-label="The screen agent: you hold Ctrl+Space and ask for a task to be added, a review ticked off and an email sent; the companion cursor does each step and asks before sending" style="width:100%;height:auto;border-radius:10px"></video>
+    <figcaption>The companion is the app's real overlay, sent the messages the app sends it during a task; the desktop under it is made up and no model was called.</figcaption>
+  </figure>
+</div>
+
+<div class="col">
+  <ul class="plain">
+    <li><b>No API key.</b> It looks at the screen through the Claude Code or Codex you are already signed in to (<code>headagent screen model claude</code>). After <code>headagent setup</code>, your agents can use the screen themselves over MCP: <code>headagent_screen_look</code>, <code>_act</code> and <code>_task</code>. Prefer an API or a local model? Any model that reads images works.</li>
+    <li><b>Safe by default.</b> Dry runs until you turn live input on yourself; a repository cannot. Risky steps ask first, <kbd>Esc</kbd> twice stops everything, and moving the mouse hands the screen back.</li>
+    <li><b>The companion app.</b> Push to talk, a cursor that shows where it is about to click, confirmation pills next to the button, and a setup that checks your system and connects your agents. It lives in <a href="https://github.com/furkanyesildag/headagent/tree/main/companion"><code>companion/</code></a>.</li>
+    <li><b>Linux, macOS and Windows</b>, with zero dependencies: capture and input go through what the OS already has.</li>
+  </ul>
+  <div class="term"><pre><span class="dim">$</span> <span class="hl">headagent screen model claude</span>
+<span class="dim">$</span> <span class="hl">headagent screen "open localhost:3000 and check the dashboard lists 3 projects"</span></pre></div>
 
   <h2 id="agents">Agents</h2>
   <div class="scroll"><table class="agents">

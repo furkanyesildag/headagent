@@ -1,6 +1,6 @@
 # headagent Companion
 
-The desktop app for headagent's [screen agent](../README.md#screen-agent-it-sees-and-clicks): **talk, it clicks.**
+The desktop app for headagent's [screen agent](../README.md#screen-agent-talk-it-clicks): **talk, it clicks.**
 Hold a key and say what you want done. A small companion cursor shows where it is about to act,
 anything that matters waits for your OK, and you can always stop it.
 
@@ -15,6 +15,8 @@ npm install
 npm start          # the first start downloads Electron's binary
 npm test           # the pure logic, with plain node (no Electron)
 npm run check      # every JS file parses
+npx electron scripts/video.mjs        # the README's video (../docs/assets/screen-agent.*), rendered offscreen, needs ffmpeg
+npx electron scripts/setup-shots.mjs  # the README's pictures of setup (../docs/assets/companion-setup.jpg)
 ```
 
 ## What it does

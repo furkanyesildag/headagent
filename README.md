@@ -6,6 +6,8 @@
 Talk to one lead and it runs Claude Code, Codex, Antigravity and OpenCode for you: the lead (say Claude Fable 5.2) asks you what it needs to know, plans the work and assigns it to GPT, Gemini, other Claude models or a free local model, and an optional auditor from another vendor checks the lead. They message each other, share a task board, review each other's work and hand off unfinished sessions. You watch the whole team live in your terminal, and when it is done you keep talking to the lead.<br>
 Local-first · zero dependencies · MCP server included · MIT
 
+**New: [the screen agent](#screen-agent-talk-it-clicks).** Hold <kbd>Ctrl</kbd>+<kbd>Space</kbd> and say it: it looks at your screen, clicks and types, and asks before anything risky. It runs on your Claude Code or Codex sign-in, no API key.
+
 [![npm version](https://img.shields.io/npm/v/headagent?color=cb3837&label=npm)](https://www.npmjs.com/package/headagent)
 [![npm downloads](https://img.shields.io/npm/dm/headagent?color=cb3837)](https://www.npmjs.com/package/headagent)
 [![CI](https://github.com/furkanyesildag/headagent/actions/workflows/ci.yml/badge.svg)](https://github.com/furkanyesildag/headagent/actions/workflows/ci.yml)
@@ -19,7 +21,7 @@ Local-first · zero dependencies · MCP server included · MIT
 npm install -g headagent
 ```
 
-[Install](#install) · [Quick start](#quick-start) · [Guide](#the-guide) · [Teams](#teams-one-lead-any-models) · [Conversations](#conversations-pick-up-where-you-left-off) · [Skills](#skills) · [Orchestration](#orchestration-agents-working-together) · [Agent bus](#the-agent-bus) · [Handoffs](#handoffs) · [Shared context](#one-context-every-agent) · [MCP](#mcp-server) · [Safety](#safety-model) · [Examples](https://github.com/furkanyesildag/headagent/tree/main/examples) · [Spec](https://github.com/furkanyesildag/headagent/blob/main/spec/HEADAGENT-SPEC.md) · [Website](https://furkanyesildag.github.io/headagent/)
+[Install](#install) · [Quick start](#quick-start) · [Guide](#the-guide) · [Teams](#teams-one-lead-any-models) · [Screen agent](#screen-agent-talk-it-clicks) · [Conversations](#conversations-pick-up-where-you-left-off) · [Skills](#skills) · [Orchestration](#orchestration-agents-working-together) · [Agent bus](#the-agent-bus) · [Handoffs](#handoffs) · [Shared context](#one-context-every-agent) · [MCP](#mcp-server) · [Safety](#safety-model) · [Examples](https://github.com/furkanyesildag/headagent/tree/main/examples) · [Spec](https://github.com/furkanyesildag/headagent/blob/main/spec/HEADAGENT-SPEC.md) · [Website](https://furkanyesildag.github.io/headagent/)
 
 <img src="https://furkanyesildag.github.io/headagent/assets/promo.gif" alt="A 46-second tour of headagent: the intro while Claude Code, Codex, Antigravity and OpenCode check in; the home menu; setting up a team (Claude Fable leads Codex, Antigravity and a local OpenCode model, with a Codex auditor); the lead's questions with recommended answers; the live dashboard; messaging a working agent; a task's instructions and activity; approving and shipping to a branch" width="100%">
 
@@ -51,6 +53,7 @@ Vendors have promised interoperable agent context, but there's no spec yet. **he
 | **The guide** | `help <topic>` · `?` | Every feature explained, one page per topic, in your terminal and inside the app. |
 | **Steer** | `m` · `r` · `steer` | Tell a working agent something mid-task (it resumes its own session with your message), or send a task back for a revision. |
 | **Ship** | `ship` · `--pr` | Commit only the team's changes to a new branch, push, open a draft PR. |
+| **Screen agent** | `screen` · companion app | Hold Ctrl+Space and say it: it looks at your screen, clicks and types, and asks before anything risky. Runs on your Claude Code or Codex sign-in (no API key), and your agents can use the screen over MCP. |
 | **Orchestrate** | `relay` · `delegate` · `fanout` · `work` | Plan with one agent, build with another, review with a third. Fan a question out to all of them. Turn any CLI into a worker. |
 | **Talk** | the agent bus | Agents message each other, share a task board with assignments and dependencies, and lease files so parallel edits never collide. All over MCP, from inside their normal sessions. |
 | **Hand off** | `switch` · `handoff` · `resume` | Move an unfinished session to another agent with goal, plan, files, failing commands and git state. |
@@ -168,7 +171,7 @@ The Gemini CLI runner follows its official headless docs but hasn't been run for
 | **Kiro CLI** | `AGENTS.md` | inlined | — | `kiro-cli chat --no-interactive` | yes |
 | **Cline CLI** | `AGENTS.md` | inlined | — | `cline --json` | yes |
 | **Goose** | `AGENTS.md` | inlined | — | `goose run -t` (write tasks only) | yes |
-| **Screen agent** (built in) | — | — | — | `headagent screen` (sees the screen, uses mouse and keyboard; [below](#screen-agent-it-sees-and-clicks)) | — |
+| **Screen agent** (built in) | — | — | — | `headagent screen` (sees the screen, uses mouse and keyboard; [below](#screen-agent-talk-it-clicks)) | — |
 | **Windsurf** | `.windsurf/rules/*.md` | `trigger` | — | — | yes |
 | Amp, Junie, Jules, Zed, Aider… | `AGENTS.md` | inlined | — | via [custom runner](#custom-runners) | yes |
 
@@ -252,30 +255,69 @@ Only the team's changes go into the commit. headagent snapshots your working tre
 
 `headagent team` shows the dashboard by itself when run in a terminal. Press `q` to hide it; the team keeps working. `headagent top` in a second terminal shows any activity on the bus, including agents coordinating each other over MCP. The lead can also be an agent you're chatting with: ask Claude Code to *"use headagent_team to have Codex build it and Gemini test it"*.
 
-## Screen agent: it sees and clicks
+## Screen agent: talk, it clicks
 
-Some things only show on a screen: the page your team just changed, a desktop app, a settings dialog. headagent has its own **screen agent** for those. It takes a screenshot, decides the next few clicks and keystrokes, does them, looks again, and reports what it did and what it saw. It works on Linux (X11 and Wayland), macOS and Windows, with any model that reads images.
+<a href="https://furkanyesildag.github.io/headagent/assets/screen-agent.mp4"><img src="https://furkanyesildag.github.io/headagent/assets/screen-agent.gif" alt="headagent's screen agent: you hold Ctrl+Space and say “Add Record the demo to my launch list, tick off the PR review, then send Dana the weekly update”. The companion cursor flies to the task field, types, clicks Add, ticks off the review, then flies to Send and asks first; you press Now, the email goes out and it reports what it did." width="100%"></a>
+
+<sub>The companion in this video (the cursor, its trail and click rings, the captions and the confirmation pill) is the app's real overlay, sent the same messages the app sends it during a task; the desktop under it is a made-up one and no model was called (<code>companion/scripts/video.mjs</code>). Click it for the <a href="https://furkanyesildag.github.io/headagent/assets/screen-agent.mp4">full-quality video</a>.</sub>
+
+Some work only shows on a screen: the page your team just changed, a desktop app, a settings dialog, an email that still has to go out. **Hold <kbd>Ctrl</kbd>+<kbd>Space</kbd> and say it.** headagent's screen agent looks at the screen, shows you where it is about to act with a small companion cursor, clicks and types, looks again, and tells you what it did. Anything that sends, buys or deletes waits for your OK. It runs on Linux, macOS and Windows.
+
+### No API key: it uses the agents you already have
+
+The screen agent works like the rest of headagent: through the agent CLIs you are already signed in to.
+
+- **Your sign-in looks at the screen.** Point it at `claude` or `codex` and every screenshot goes to the Claude Code or Codex you already use, on your own plan. Nothing to buy, no key to paste.
+- **Your agents use the screen themselves.** After `headagent setup`, Claude Code, Codex and the other agents get three MCP tools: `headagent_screen_look` (a screenshot, plus an app's buttons and fields), `headagent_screen_act` (clicks and keystrokes through the same safety gate) and `headagent_screen_task` (hand over a whole task). So in any chat you can say *“open localhost:3000 and check the dashboard shows 3 projects”* and it does.
+- **Want it faster?** Give it an API model instead (`anthropic:claude-opus-5-5`, `openai:gpt-5.5`, `gemini:gemini-3-pro`, `openrouter:…`), or keep everything on your machine with `ollama:` or `lmstudio:`.
 
 ```bash
+headagent setup                              # wire headagent into Claude Code, Codex, … (once; backs up their config first)
+headagent screen model claude                # the screen agent uses your Claude Code sign-in (or: codex)
 headagent screen doctor                      # what this machine needs (xdotool on X11; nothing to install on macOS and Windows)
 headagent screen "open http://localhost:3000, log in as demo/demo and check the dashboard lists 3 projects"
 headagent screen live on                     # until you do this, every run is a dry run: it says what it would do
 ```
 
+### The companion app
+
+<img src="https://furkanyesildag.github.io/headagent/assets/companion-setup.jpg" alt="The companion's setup: a welcome screen (Talk. It clicks.) with a short film of the cursor flying to Send and asking first; the model step with Claude Code and Codex, installed and connected over MCP, no API key; and a dry run on the real screen with a radar and its steps" width="100%">
+
+A tray / menu-bar app for macOS, Windows and Linux, in [`companion/`](companion/):
+
+- **Push to talk.** Hold <kbd>Ctrl</kbd>+<kbd>Space</kbd>, talk, let go. The microphone is on only while you talk.
+- **A companion cursor** on top of everything. It ripples while it listens, shimmers while it thinks, flies to each target with a trail, turns amber when it waits for you and lands when it is done. On macOS and Windows it is kept out of the agent's own screenshots.
+- **Confirmation pills.** *“Send the email to Dana? · cancels in 30 s”* with **Cancel** and **Now**, right next to the button. No answer means cancelled.
+- **You stay in charge.** Press <kbd>Esc</kbd> twice to stop everything; touch the mouse while it drives and it hands the screen back.
+- **A setup that does the work.** It checks what your system is missing (on macOS it opens the right System Settings pane), shows whether Claude Code and Codex are installed and connected over MCP (and connects them in one click), and ends with a dry run on your real screen. API keys, if you want them, go to your system's keychain, never to a plain file.
+
+```bash
+cd companion && npm install && npm start     # from a clone of this repo; it starts `headagent screen serve` for you
+```
+
+The companion is a client of `headagent screen serve`, a local HTTP + WebSocket server with a token ([protocol](spec/screen-protocol.md)), so you can build your own: a phone remote, a Stream Deck button, a different overlay.
+
+### On a team
+
 Put it on a team and the lead gives it the UI checks, after the code they check is written:
 
 ```bash
-headagent team "add a dark mode toggle to settings" --members codex@gpt-5.5,ui=screen@anthropic/claude-opus-5-5
+headagent team "add a dark mode toggle to settings" --members codex@gpt-5.5,ui=screen@claude
 ```
 
-- **Any model that reads images.** `anthropic:claude-opus-5-5`, `openai:gpt-5.5`, `gemini:gemini-3-pro`, `openrouter:<model>`, a local `ollama:qwen2.5vl` (nothing leaves your machine), or `claude` / `codex` to go through the CLI you are already signed in to, with no API key. Screenshots are sized so the model takes them as they are, so its coordinates land where it meant.
-- **Safe by default.** Dry runs until *you* allow live input (`headagent screen live on`, `--live`, or `HEADAGENT_SCREEN_LIVE=1`); a repository's config cannot. Move the mouse and it stops and gives you the screen back. Sends, deletes, purchases, closing apps and destructive commands typed into a terminal wait for you (`yolo` mode excepted); locking the screen and Ctrl+Alt+Delete are never sent. `read` mode only looks. One screen task at a time.
+### Safe by default
+
+- **Dry runs until you say so.** Live input is off until *you* turn it on (`headagent screen live on`, `--live`, `HEADAGENT_SCREEN_LIVE=1`, or the companion's switch). A repository's config cannot turn it on.
+- **Risky steps wait for you.** Sends, deletes, purchases, closing apps and destructive commands typed into a terminal ask first (`yolo` mode excepted). Locking the screen, logging out and Ctrl+Alt+Delete are never sent. `read` mode only looks.
+- **You can always take over.** Move the mouse and it stops; <kbd>Esc</kbd> twice stops everything. One screen task runs at a time.
+
+### Under the hood
+
 - **One app, in the background.** `--app slack` shows the model only that app (the rest of the screen is blacked out) and its buttons and fields from the accessibility tree, so it says `click #12` instead of guessing pixels. `--input background` acts through that tree, without your mouse: keep working while it does.
-- **Fast, and it checks its work.** Commands run as the model's lines stream in. A small second model (`anthropic:claude-haiku-5-5` next to Claude, or offline rules) asks "is this step risky?" before it runs and "is it really done?" on a fresh screenshot before the run stops. `headagent screen replay` shows where each step's time went.
-- **Talk to it.** `headagent screen --voice`: whisper.cpp on your machine, or OpenAI, Groq or Gemini.
-- **A companion app, and any client.** `headagent screen serve` runs it as a local HTTP + WebSocket server with a token ([protocol](spec/screen-protocol.md)). The optional desktop app in [`companion/`](companion/) is a client of it: push to talk, a cursor that shows where it is about to click, a pill that asks before risky steps, Esc twice to stop.
-- **From other agents.** Over MCP: `headagent_screen_look` returns a screenshot (and an app's elements), `headagent_screen_act` clicks and types through the same safety gate, `headagent_screen_task` hands over a whole task (`target_app`, `input`).
-- **Zero dependencies here too.** Screen capture and input go through what the OS has (`screencapture` and Quartz events on macOS, PowerShell and `user32` on Windows, `xdotool` or `ydotool` on Linux), and the PNG work is plain JavaScript.
+- **Fast, and it checks its work.** Commands run as the model's lines stream in. A small second model (`anthropic:claude-haiku-5-5` next to Claude, or offline rules) asks “is this step risky?” before a step and “is it really done?” on a fresh screenshot before the run stops. `headagent screen replay` shows where each step's time went.
+- **Voice in the terminal too.** `headagent screen --voice`: whisper.cpp on your machine, or OpenAI, Groq or Gemini.
+- **Coordinates that land.** Screenshots are sized so the model takes them as they are, so its clicks land where it meant.
+- **Zero dependencies here too.** Capture and input go through what the OS has (`screencapture` and Quartz events on macOS, PowerShell and `user32` on Windows, `xdotool` or `ydotool` on Linux), and the PNG work is plain JavaScript.
 
 More: `headagent help screen`. The macOS and Windows drivers, accessibility trees and background input follow Apple's and Microsoft's documented APIs and are covered by tests of the scripts they generate, not yet by runs on real machines in CI.
 
@@ -514,7 +556,7 @@ Resources: `headagent://context`, `headagent://handoff/latest`, `headagent://tas
 - Timeouts on every run (`--timeout`, default 15 min); runs are logged on the bus and in `.headagent/runs/`.
 - In a team, the lead and the auditor never edit files. The lead plans in `read` mode and reviews in `check` mode, and so does the auditor: they can run your tests and linters, so they don't have to take a member's "all tests pass" on trust. Read-only members only get read tasks, and only one task edits files at a time.
 - Handoffs redact API keys, tokens, DB passwords, JWTs and private keys, and stay git-ignored.
-- 100 % local: headagent makes **no network calls** and uses **no LLM** of its own. Agents run with your own logins. The one exception is the [screen agent](#screen-agent-it-sees-and-clicks) when you give it an API model: then its screenshots go to that API. With `ollama:`, `lmstudio:` or `vllm:` they stay on your machine.
+- 100 % local: headagent makes **no network calls** and uses **no LLM** of its own. Agents run with your own logins. The one exception is the [screen agent](#screen-agent-talk-it-clicks) when you give it an API model: then its screenshots go to that API. With `ollama:`, `lmstudio:` or `vllm:` they stay on your machine.
 - The screen agent's mouse and keyboard input is off until you turn it on on your machine; a repository cannot turn it on.
 
 ### Custom runners

@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>headagent screen agent: the video's desktop</title>
+  <link rel="stylesheet" href="desktop.css">
+  <script src="desktop.js" defer></script>
+</head>
+<body>
+  <!-- A made-up desktop for the video. The companion on top of it is the app's real overlay page. -->
+  <div class="desk">
+    <div class="bar"><span class="bar-app">● Tasks</span><span class="grow"></span><span>Wi-Fi</span><span>100%</span><span id="clock">Tue 10:24</span></div>
+
+    <section class="win tasks">
+      <div class="chrome">
+        <i></i><i></i><i></i>
+        <div class="url">tasks.acme.dev/launch-week</div>
+      </div>
+      <div class="page">
+        <h1>Launch week</h1>
+        <p class="meta" id="meta">3 open · due Friday</p>
+        <div class="add">
+          <div class="input" id="newTask"><span class="ph" id="ph">New task…</span><span id="typed"></span><span class="caret" id="caret"></span></div>
+          <button class="btn" id="addBtn">Add</button>
+        </div>
+        <ul class="list" id="list">
+          <li id="t1"><span class="box"></span><span class="txt">Review PR #42: retry banner</span><span class="tag code">code</span></li>
+          <li id="t2"><span class="box"></span><span class="txt">Write the release notes</span><span class="tag docs">docs</span></li>
+          <li id="t3"><span class="box"></span><span class="txt">Update the pricing page</span><span class="tag web">web</span></li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="win mail" id="mail">
+      <div class="chrome"><i></i><i></i><i></i><div class="ttl">Weekly update</div></div>
+      <div class="mailbody">
+        <div class="mrow"><em>To</em><b>Dana Ruiz</b><span class="addr">dana@acme.dev</span></div>
+        <div class="mrow"><em>Subject</em><span>Weekly update: launch week</span></div>
+        <div class="mtext">
+          <p>Hi Dana,</p>
+          <p>Launch is on track. The retry banner is reviewed, the release notes go out Thursday and the demo is on the list.</p>
+          <p>Sam</p>
+        </div>
+        <div class="mfoot"><span class="hint">Draft saved</span><button class="btn send" id="sendBtn">Send</button></div>
+      </div>
+      <div class="sent" id="sent"><b>✓ Sent</b><span>to Dana Ruiz</span></div>
+    </section>
+
+    <!-- push to talk -->
+    <div class="hud" id="hud">
+      <div class="said" id="said"><span id="saidText"></span></div>
+      <div class="hud-row">
+        <span class="cap" id="k1">Ctrl</span><span class="cap" id="k2">Space</span>
+        <span class="hud-label" id="hudLabel">Hold to talk</span>
+        <span class="wave" id="wave"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>
+      </div>
+    </div>
+  </div>
+
+  <iframe id="overlay" title="companion overlay"></iframe>
+  <div class="you" id="you"><svg viewBox="0 0 24 24"><path d="M5 2 L5 19 L9.5 15 L12.5 22 L15.5 20.7 L12.6 14 L18.5 14 Z"/></svg></div>
+
+  <div class="card intro" id="intro">
+    <div class="glow g1"></div><div class="glow g2"></div>
+    <div class="card-in">
+      <div class="mark"><svg viewBox="22 10 80 106"><path d="M44 48 V102 M44 86 Q44 66 66 66 Q88 66 88 86 V102" fill="none" stroke="currentColor" stroke-width="15" stroke-linecap="round"/><circle cx="44" cy="25" r="14" fill="#ff6d3f"/></svg><span>headagent</span></div>
+      <h1>Talk.<br><span class="shine">It clicks.</span></h1>
+      <p>The screen agent: it looks at your screen, shows you where it is about to act, and does it.</p>
+    </div>
+  </div>
+
+  <div class="card outro hide" id="outro">
+    <div class="glow g1"></div><div class="glow g2"></div>
+    <div class="card-in">
+      <div class="mark"><svg viewBox="22 10 80 106"><path d="M44 48 V102 M44 86 Q44 66 66 66 Q88 66 88 86 V102" fill="none" stroke="currentColor" stroke-width="15" stroke-linecap="round"/><circle cx="44" cy="25" r="14" fill="#ff6d3f"/></svg><span>headagent</span></div>
+      <h1>Talk. <span class="shine">It clicks.</span></h1>
+      <ul class="facts">
+        <li>Your Claude Code or Codex sign-in, or any model that reads images</li>
+        <li>Linux · macOS · Windows, zero dependencies</li>
+        <li>Dry runs until you allow it · anything risky waits for you</li>
+      </ul>
+      <div class="cmd"><span>$</span> npm i -g headagent<span class="dim">  &amp;&amp;  headagent screen "…"</span></div>
+    </div>
+  </div>
+</body>
+</html>
