@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { applyLook, box, BRAND, columns, currentLook, cut, keyBar, LINES, mix, pad, PALETTE, theme, THEMES, VENDORS } from './theme.js';
 import { autoAuditor, chatLog, converse, isStale, logChat, normalizeTeam, orgChart, recoverRun, runPeople, runTeam, talkTo, teamDef, turnTasks } from './team.js';
 import { postSteer, readState, updateRun } from './bus.js';
+import { ACCESS, accessIds, answerApproval, normAccess, pendingAsks } from './approvals.js';
 import { disableSkill, enableSkill, librarySkills, personalSkills, projectSkills, setSkillFor, skillsFrom, skillTargets, skillText } from './skills.js';
 import { syncBundle } from './ops.js';
 import { runBrief } from './brief.js';
@@ -169,7 +170,7 @@ export function newRunScreen(app) {
     // parallel: how many of its tasks it may work on at once.
     members: Object.fromEntries(agents.map((a) => [a.id, { on: a.id !== leadId && saved.includes(a), model: undefined, models: Array.isArray(cfg.models?.[a.id]) ? [...cfg.models[a.id]] : [], role: '', effort: cfg.efforts?.[a.id] || null, parallel: Number(cfg.parallel?.[a.id]) || 1 }])),
     audit: { kind: 'auto', agent: null, model: null, effort: null },
-    worktrees: true, grill: true, approve: false, after: 'ask',
+    worktrees: true, grill: true, approve: false, after: 'ask', access: normAccess(cfg.access),
     git: isGitRepo(app.cwd), error: '',
   };
   // Nobody else saved? Then the lead's own CLI builds too (on its default model), until you pick others.
@@ -205,7 +206,7 @@ export function newRunScreen(app) {
     if (i === 1) return `${vend(T, st.lead.agent, agents.find((a) => a.id === st.lead.agent)?.label || '')}${st.lead.model ? T.muted(` · ${st.lead.model}`) : ''}${effortTag(T, st.lead.effort)}`;
     if (i === 2) { const on = agents.filter((a) => st.members[a.id].on); return on.length ? on.map((a) => `${vend(T, a.id, a.label.split(' ')[0])}${st.members[a.id].models.length > 1 ? T.muted(` (${st.members[a.id].models.length} models)`) : ''}`).join(T.faint(', ')) : T.red('nobody yet'); }
     if (i === 3) return st.audit.kind === 'none' ? T.muted('none') : st.audit.kind === 'auto' ? T.muted('another vendor') : vend(T, st.audit.agent, agents.find((a) => a.id === st.audit.agent)?.label || '');
-    if (i === 4) return T.muted([st.worktrees && st.git && writers() > 1 ? 'worktrees' : '', st.grill ? 'questions first' : '', st.approve ? 'I approve the plan' : '', AFTER.find(([k]) => k === st.after)[1]].filter(Boolean).join(' · '));
+    if (i === 4) return T.muted([st.access === 'full' ? 'full access' : st.access === 'safe' ? 'safe' : 'asks me', st.worktrees && st.git && writers() > 1 ? 'worktrees' : '', st.grill ? 'questions first' : '', st.approve ? 'I approve the plan' : '', AFTER.find(([k]) => k === st.after)[1]].filter(Boolean).join(' · '));
     return '';
   };
   const stepOk = (i) => (i === 0 ? Boolean(st.goal.value.trim()) : i === 2 ? writers() > 0 : true);
@@ -219,7 +220,7 @@ export function newRunScreen(app) {
   // The models a member can pick from: the ones its CLI lists, plus any saved earlier that it no longer lists.
   const pickList = (id) => [...new Set([...(st.models?.[id] || []).map((m) => m.id), ...st.members[id].models])];
   const optRows = () => [
-    ...(st.git && writers() > 1 ? ['worktrees'] : []), 'grill', 'approve', 'after', 'skills',
+    'access', ...(st.git && writers() > 1 ? ['worktrees'] : []), 'grill', 'approve', 'after', 'skills',
   ];
 
   const screen = {
@@ -346,6 +347,7 @@ export function newRunScreen(app) {
           if (r === 'grill') st.grill = !st.grill;
           if (r === 'approve') st.approve = !st.approve;
           if (r === 'after') st.after = cycle(AFTER.map(([k]) => k), st.after, lr || 1);
+          if (r === 'access') st.access = cycle(accessIds, st.access, lr || 1);
           if (r === 'skills' && key === ' ') a.push(skillsScreen(a));
         } else if (key === '\r' && rows[st.row] === 'skills') a.push(skillsScreen(a));
         else if (key === '\r') go(5);
@@ -359,6 +361,7 @@ export function newRunScreen(app) {
             models: Object.fromEntries(on.filter((x) => st.members[x.id].models.length).map((x) => [x.id, st.members[x.id].models])),
             efforts: Object.fromEntries(on.filter((x) => st.members[x.id].effort).map((x) => [x.id, st.members[x.id].effort])),
             parallel: Object.fromEntries(on.filter((x) => st.members[x.id].parallel > 1).map((x) => [x.id, st.members[x.id].parallel])),
+            access: st.access,
           });
           a.say(a.T.green('✓ saved as your default team (~/.config/headagent/config.json)'));
           return true;
@@ -366,7 +369,7 @@ export function newRunScreen(app) {
         if (key === '\r') {
           const team = buildTeam();
           if (!team) { st.error = 'Pick at least one member.'; return true; }
-          const params = { goal: st.goal.value.trim(), team, worktrees: st.worktrees && st.git && writers() > 1, approvePlan: st.approve, after: st.after };
+          const params = { goal: st.goal.value.trim(), team, worktrees: st.worktrees && st.git && writers() > 1, approvePlan: st.approve, after: st.after, access: st.access };
           if (st.grill) a.push(interviewScreen(a, params));
           else startRun(a, params);
           return true;
@@ -481,6 +484,11 @@ export function newRunScreen(app) {
       const lines = [...para(T, 'How the team works, and what happens when it is done.', w), ''];
       const start = lines.length;
       for (const r of rows) {
+        if (r === 'access') {
+          const [, name, what] = ACCESS.find(([k]) => k === st.access);
+          lines.push(`${T.accent('▸')} ${T.bold('What agents may do')}  ${chooser(T, name, st.row === rows.indexOf('access'))}  ${T.muted(what)}`);
+          if (st.row === rows.indexOf('access')) lines.push(...para(T, st.access === 'ask' ? 'Claude Code asks you on the dashboard and in the conversation (y allow, a always, n no). Codex and the other CLIs cannot ask while they work: give the run full access if they need more than tests, builds and edits.' : st.access === 'full' ? 'Writers run with their CLI\'s full autonomy (Claude Code bypassPermissions, Codex without its sandbox, …), so they can open apps like Safari, install things and use the network. You can switch it back with /models while the team works.' : 'Like before: anything outside tests, builds and file edits is refused without asking.', w).map((l) => `   ${T.faint(l)}`));
+        }
         if (r === 'worktrees') lines.push(`${st.worktrees ? T.green('◉') : T.faint('○')} ${T.bold('Writers work at the same time')}  ${T.muted('each in its own git worktree; changes merge back')}`);
         if (r === 'grill') lines.push(`${st.grill ? T.green('◉') : T.faint('○')} ${T.bold('The lead asks me first')}  ${T.muted('decisions only, each with its recommended answer')}`);
         if (r === 'approve') lines.push(`${st.approve ? T.green('◉') : T.faint('○')} ${T.bold('I approve the plan before anyone works')}  ${T.muted('a approves it on the dashboard, e asks the lead for a change')}`);
@@ -703,8 +711,8 @@ const watchRun = (app, getId, done, { stay = false } = {}) => app.suspend(async 
 }, { pauseAfter: false });
 
 /** Run the team on the live dashboard, then show the result screen in the app. */
-export function startRun(app, { goal, team, worktrees, approvePlan = false, brief = null, briefQa = [], briefUsage = null, leadSession = null, after = 'ask' }) {
-  const job = startJob(app, (onEvent) => runTeam(app.cwd, { goal, team, worktrees, approvePlan, brief, briefQa, briefUsage, leadSession, from: 'human', onEvent }));
+export function startRun(app, { goal, team, worktrees, approvePlan = false, brief = null, briefQa = [], briefUsage = null, leadSession = null, after = 'ask', access = 'ask' }) {
+  const job = startJob(app, (onEvent) => runTeam(app.cwd, { goal, team, worktrees, approvePlan, brief, briefQa, briefUsage, leadSession, access, from: 'human', onEvent }));
   // Replace the form with the conversation (the run's menu behind it), then open the dashboard.
   while (app.stack.length > 1) app.stack.pop();
   const { ctl } = openConversation(app, { job, after, title: cut(goal, 40) });
@@ -735,6 +743,8 @@ function runController(app, { runId = null, job = null, after = 'ask', record = 
   c.id = () => c.job?.id || runId;
   c.rec = () => {
     if (!c.id() || !c.A) return null;
+    // One controller per run in this window: opened again from Home, it still has its job and its turn.
+    if (c.A.ctls?.get?.(c.id()) !== c && (c.job || !c.A.ctls?.has?.(c.id()))) (c.A.ctls ??= new Map()).set(c.id(), c);
     if (Date.now() - c.cache.at > 400) {
       let rec = readState(c.A.cwd).runs?.[c.id()] || null;
       // A run whose app or terminal was closed mid-way: close it, so the conversation can go on.
@@ -787,7 +797,7 @@ function runController(app, { runId = null, job = null, after = 'ask', record = 
  * and ship them. The conversation opens on top of it (see openConversation); Esc there comes here.
  */
 export function runResultScreen(app, opts = {}) {
-  const ctl = runController(app, opts);
+  const ctl = (opts.runId && !opts.job && app.ctls?.get?.(opts.runId)) || runController(app, opts);
   const screen = menuScreen({
     title: 'Run',
     intro: (a, w) => {
@@ -801,7 +811,7 @@ export function runResultScreen(app, opts = {}) {
         T.bold(cut(r.goal, w)),
         `${ctl.busy() ? `${T.accent(spin(a))} ${T.pill(String(r.status || 'running').toUpperCase(), PALETTE.accent)}` : runPillOf(T, r.status)} ${T.muted(`${tasks.filter((t) => t.status === 'done').length}/${tasks.length} tasks done`)}${r.costUsd ? T.muted(` · ${money(r.costUsd)}`) : ''}${r.audit?.status && r.audit.status !== 'pending' ? T.muted(` · audit ${r.audit.status}`) : ''}${r.followUps?.length ? T.muted(` · ${r.followUps.length} follow-up${r.followUps.length > 1 ? 's' : ''}`) : ''}${r.shipped ? T.green(` · on ${r.shipped.branch}`) : ''}`,
       ];
-      if (ctl.busy()) return [...head, ...wrap('The team is working. Watch it (1), or message an agent and it takes the message in without starting over.', w).map((l) => T.muted(l))];
+      if (ctl.busy()) return [...head, ...askLines(T, r, w), ...wrap('The team is working. Watch it (1), or message an agent and it takes the message in without starting over.', w).map((l) => T.muted(l))];
       // Things worth a second look: failed tasks (a model that stopped at its step limit, say).
       const failed = tasks.filter((t) => t.status === 'failed');
       for (const t of failed.slice(-3)) head.push(T.yellow(cut(`! ${t.id} ${t.assignee}: ${String(t.result || '').replace(/^FAILED:\s*/, '').split('\n')[0]}`, w)));
@@ -817,7 +827,13 @@ export function runResultScreen(app, opts = {}) {
       const talk = { key: '2', label: 'The conversation', hint: 'Talk with the lead the way you would in its own CLI: it answers, or takes what you ask for to the team. What the team did is there too.', run: (x) => x.push(conversationScreen(x, ctl)) };
       if (ctl.job?.error || (!r && !ctl.busy())) return [home];
       if (ctl.busy()) {
+        const ask = pendingAsks(r)[0];
         return [
+          ...(ask ? [
+            { key: 'y', label: `Allow: ${ask.node} may ${ask.title}`, hint: cut(ask.detail, 200), run: (x) => answerAsk(x, ctl, { allow: true }) },
+            { key: 'a', label: 'Always allow that for this run', hint: `${ask.keys.map((k) => k.replace(/^Bash:/, '')).join(', ')}: no more questions about it until the run ends.`, run: (x) => answerAsk(x, ctl, { allow: true, always: true }) },
+            { key: 'n', label: 'Say no', hint: 'It carries on without it (or reports what it needed).', run: (x) => answerAsk(x, ctl, { allow: false }) },
+          ] : []),
           { key: '1', label: 'Watch the team', hint: 'The live dashboard: who is doing what, each agent\'s instructions, activity and diff. There, m messages an agent and r sends a task back.', run: ctl.watch },
           talk,
           { key: '3', label: 'Message an agent', hint: 'It stops, takes your message in and carries on in the same session.', preview: (x, w) => peoplePreview(x, r, w), run: (x) => x.push(peopleScreen(x, () => (ctl.fresh(), ctl.rec()), { live: true })) },
@@ -918,6 +934,9 @@ const TASK_ICON = { done: ['green', '✓'], failed: ['red', '✗'], skipped: ['f
 const RUN_DOING = { planning: 'The lead is planning', supervising: 'The team is working', running: 'The team is working', reviewing: 'The lead is reviewing the work', auditing: 'The auditor is checking the lead\'s result' };
 const SLASH = [
   ['/watch', 'the live dashboard'],
+  ['/allow', 'yes to what an agent asks (/always: that kind of thing for the rest of the run)'],
+  ['/always', 'yes, and to that kind of command for the rest of the run'],
+  ['/deny', 'no to what an agent asks; add why after it'],
   ['/changes', 'what the team changed, as one diff'],
   ['/review', 'the lead\'s last review in full'],
   ['/report', 'the whole report'],
@@ -989,6 +1008,7 @@ export function conversationScreen(app, ctl) {
     if (hit[0] === '/menu') return a.pop();
     if (hit[0] === '/watch') return ctl.watch(a);
     if (!r) return a.say(a.T.yellow('The run has not started yet.'));
+    if (['/allow', '/always', '/deny'].includes(hit[0])) return answerAsk(a, ctl, { allow: hit[0] !== '/deny', always: hit[0] === '/always', note: cmd.split(/\s+/).slice(1).join(' ') });
     if (hit[0] === '/review') return a.push(textScreen('The lead\'s review', (y, w) => renderMarkdown(y.T, r.review || '(none yet)', w)));
     if (hit[0] === '/report') return a.push(reportScreen(a, r));
     if (hit[0] === '/team') return a.push(peopleScreen(a, ctl.busy() ? () => (ctl.fresh(), ctl.rec()) : ctl.rec, { live: ctl.busy() }));
@@ -1087,21 +1107,52 @@ export function conversationScreen(app, ctl) {
         else if (r.status === 'audit-rejected') body.push(...wrap(`The auditor rejected the result. Say "fix what the auditor found", or ask ${lead} what it thinks.`, w).map((l) => T.yellow(l)));
         body.push(T.muted(cut(r.shipped ? `Committed to ${r.shipped.branch}. Type what is next, or / for the commands.` : `Type what is next: ${lead} answers, or takes it to the team. /changes to look, /ship or /pr to commit.`, w)));
       }
+      const askBox = r ? askLines(T, r, W - 4) : [];
       const typed = st.f.value;
       const hints = typed.startsWith('/') && !typed.includes(' ') ? SLASH.filter(([c]) => c.startsWith(typed.toLowerCase())) : [];
       const hintLines = hints.map(([c, d]) => `  ${T.accent(c.padEnd(9))} ${T.muted(d)}`);
       const canType = !(busy && tn.phase === 'lead');
       const modeTitle = busy ? T.muted(`to ${lead}, while the team works`) : st.mode === 'auto' ? T.muted(`to ${lead} · it decides: answer, or the team does it`) : st.mode === 'talk' ? T.muted(`to ${lead} · just talk`) : T.yellow('straight to the team');
       const input = box(T, { width: W - 4, active: canType, title: modeTitle, lines: fieldLines(T, st.f, (st.width = W - 8), { placeholder: canType ? (busy ? `message ${lead}` : 'what next?') : `${lead} is answering…`, maxLines: 3, focused: canType }) });
-      const room = H - 2 - input.length - hintLines.length;
+      const room = H - 2 - input.length - hintLines.length - askBox.length;
       st.scroll = Math.min(st.scroll, Math.max(0, body.length - room));
       const end = body.length - st.scroll;
       const view = body.slice(Math.max(0, end - room), end);
       while (view.length < room) view.unshift('');
       const status = r ? `${busy ? T.pill(String(r.status || 'running').toUpperCase(), PALETTE.accent) : runPillOf(T, r.status)}${r.costUsd ? T.muted(` ${money(r.costUsd)}`) : ''}` : '';
-      return box(T, { title: `${T.bold('Conversation with')} ${r?.team ? personLabel(T, { name: lead, agent: leadAgent, model: r.team.model }) : T.bold(lead)}`, right: status, lines: [...view, ...hintLines, ...input], width: W, height: H, active: true });
+      return box(T, { title: `${T.bold('Conversation with')} ${r?.team ? personLabel(T, { name: lead, agent: leadAgent, model: r.team.model }) : T.bold(lead)}`, right: status, lines: [...view, ...askBox, ...hintLines, ...input], width: W, height: H, active: true });
     },
   };
+}
+
+/** Answer the oldest question an agent of this run asks (from the conversation or the run's menu). */
+function answerAsk(a, ctl, { allow, always = false, note = '' }) {
+  const r = ctl.rec();
+  const ask = pendingAsks(r)[0];
+  if (!ask) return a.say(a.T.yellow('Nobody is asking anything right now.'));
+  try {
+    answerApproval(a.cwd, { runId: r.id, id: ask.id, allow, always, note });
+    ctl.fresh();
+    const more = pendingAsks(ctl.rec()).length;
+    a.say(allow ? a.T.green(`✓ ${ask.node} may ${ask.title}${always ? ` (always: ${ask.keys.map((k) => k.replace(/^Bash:/, '')).join(', ')})` : ''}${more ? ` · ${more} more waiting` : ''}`) : a.T.yellow(`✗ told ${ask.node} no${more ? ` · ${more} more waiting` : ''}`));
+  } catch (e) { a.say(a.T.red(e.message)); }
+  return undefined;
+}
+
+/** What an agent waits for you to allow, as a box: who, what, the command, why, and how to answer. */
+export function askLines(T, r, w) {
+  const asks = pendingAsks(r);
+  if (!asks.length) return [];
+  const q = asks[0];
+  const iw = w - 4;
+  const detail = wrap(q.detail || '', iw - 2).slice(0, 4);
+  const lines = [
+    `${T.bold(q.node)} ${T.muted(`wants to ${q.title}${q.task ? ` (${q.task})` : ''}`)}`,
+    ...detail.map((l) => `  ${T.cyan(l)}`),
+    ...(q.why ? wrap(q.why, iw - 2).slice(0, 2).map((l) => `  ${T.muted(l)}`) : []),
+    `${T.accent(T.bold('/allow'))} ${T.muted('yes')}  ${T.accent(T.bold('/always'))} ${T.muted(`yes to ${cut(q.keys.map((k) => k.replace(/^Bash:/, '')).join(', '), 30)} for this run`)}  ${T.accent(T.bold('/deny'))} ${T.muted('no (add why)')}`,
+  ];
+  return box(T, { width: w, active: true, title: T.yellow(T.bold(`⚠ Waiting for you${asks.length > 1 ? ` · ${asks.length} questions` : ''}`)), right: T.faint('/models: full access stops the questions'), lines });
 }
 
 /**
@@ -1116,10 +1167,11 @@ function teamEditScreen(app, ctl) {
   const orig = new Map([def.lead, ...def.members, ...(def.auditor ? [def.auditor] : [])].map((n) => [n.name, { model: n.model || null, effort: n.effort || null }]));
   const all = (app.data.agents() || []).filter((x) => x.installed);
   const label = (id) => all.find((x) => x.id === id)?.label || agentLabelOf(id);
-  const st = { row: 0, models: null, typeModel: null, dirty: false };
+  const st = { row: 1, models: null, typeModel: null, dirty: false }; // row 0: what agents may do
   const ids = [...new Set([def.lead.agent, ...def.members.map((m) => m.agent), def.auditor?.agent, ...all.map((x) => x.id)].filter(Boolean))];
   modelsByAgent(ids).then((m) => { st.models = m; app.paint(); }).catch(() => { st.models = {}; app.paint(); });
   const rows = () => [
+    { kind: 'access' },
     { kind: 'lead', node: def.lead },
     ...def.members.map((node) => ({ kind: 'member', node })),
     ...(def.auditor ? [{ kind: 'auditor', node: def.auditor }] : []),
@@ -1151,6 +1203,7 @@ function teamEditScreen(app, ctl) {
     get typing() { return Boolean(st.typeModel); },
     keys: () => (st.typeModel ? [['enter', 'use this model'], ['esc', 'cancel']]
       : rows()[st.row]?.kind === 'add' ? [['↑↓', 'move'], ['enter', 'add to the team'], ['esc', 'save and go back']]
+        : rows()[st.row]?.kind === 'access' ? [['↑↓', 'move'], ['←→', 'change (at once)'], ['esc', 'save and go back']]
         : [['↑↓', 'move'], ['←→', 'model'], ['t', 'thinking'], ['+', 'type a model'], ...(rows()[st.row]?.kind === 'member' ? [['p', 'tasks at once'], ['x', 'take off']] : []), ['esc', 'save and go back']]),
     onKey(key, a) {
       const list = rows();
@@ -1167,7 +1220,16 @@ function teamEditScreen(app, ctl) {
       if (key === '\u001b' || key === 'q') { if (save(a)) a.pop(); return true; }
       if (key === '\u001b[A' || key === 'k') st.row = (st.row - 1 + list.length) % list.length;
       else if (key === '\u001b[B' || key === 'j') st.row = (st.row + 1) % list.length;
-      else if (cur?.kind === 'add') {
+      else if (cur?.kind === 'access') {
+        const lr = key === '\u001b[D' ? -1 : key === '\u001b[C' || key === ' ' || key === '\r' ? 1 : 0;
+        if (lr) {
+          // Takes effect at once: a question waiting now is allowed when you give full access.
+          const next = cycle(accessIds, normAccess(ctl.rec()?.access), lr);
+          updateRun(a.cwd, rec0.id, (r) => { r.access = next; });
+          ctl.fresh?.();
+          a.say(a.T.green(`✓ ${ACCESS.find(([k]) => k === next)[1]}: ${ACCESS.find(([k]) => k === next)[2]}`));
+        }
+      } else if (cur?.kind === 'add') {
         if (key === '\r' || key === ' ') {
           const model = modelChoices(st.models, cur.agent)[0] || undefined;
           def.members.push({ agent: cur.agent, model, mode: 'write', members: [] });
@@ -1204,6 +1266,11 @@ function teamEditScreen(app, ctl) {
         if (i === st.row) sel = lines.length;
         const on = i === st.row;
         if (row.kind === 'add') { lines.push(`${T.accent('+')} ${vend(T, row.agent, label(row.agent))}`); return; }
+        if (row.kind === 'access') {
+          const [, name, what] = ACCESS.find(([k]) => k === normAccess(ctl.rec()?.access));
+          lines.push(`${T.accent('▸')} ${pad(T.bold('What agents may do'), 22)} ${chooser(T, name, on)}  ${T.muted(cut(what, Math.max(10, w - 44)))}`, '');
+          return;
+        }
         const n = row.node;
         const mark = row.kind === 'lead' ? T.accent('★') : row.kind === 'auditor' ? T.magenta('◎') : T.faint('·');
         const name = modelLabel(n.model) + (n.models?.length > 1 ? ` +${n.models.length - 1}` : '');

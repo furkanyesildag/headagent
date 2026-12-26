@@ -22,6 +22,7 @@ import { appendMemory } from './bundle.js';
 import { doctor, setup } from './setup.js';
 import { adoptConversation, isStale, recoverRun, repoConversations } from './team.js';
 import { conversationRel, readConversation } from './conversation.js';
+import { pendingAsks } from './approvals.js';
 
 const safe = (fn, d) => { try { return fn(); } catch { return d; } };
 
@@ -446,17 +447,19 @@ export function homeScreen() {
       const active = runs.find((r) => !r.ended);
       const agents = (app.data.agents() || []).filter((a) => a.installed);
       const bundle = app.data.bundle();
-      // The conversation you were last in, one key away.
-      const last = !active ? runs.find((r) => r.ended && (r.kind || 'team') === 'team') : null;
+      // The conversation you were last in, one key away: the one the team works on now, else the latest.
+      const last = active || runs.find((r) => r.ended && (r.kind || 'team') === 'team') || null;
+      const asking = active ? pendingAsks(active).length : 0;
       return [
         ...(last ? [{
-          key: 'c', label: `Continue: ${cut(last.goal, 34)}`, badge: T.muted(ago(new Date(lastActive(last)).toISOString())),
-          hint: 'Pick up where you left off: the same lead and team, and the lead remembers the conversation. Say what is next, talk to an agent, or ship it.',
+          key: 'c', label: `${active ? 'Back to' : 'Continue'}: ${cut(last.goal, 34)}`,
+          badge: asking ? T.yellow(asking > 1 ? `⚠ ${asking} ask you` : '⚠ asks you') : active ? T.yellow('● working') : T.muted(ago(new Date(lastActive(last)).toISOString())),
+          hint: active ? 'The run the team is working on: its conversation, with its menu behind it (esc). Answer what an agent asks, message the lead, or watch the team.' : 'Pick up where you left off: the same lead and team, and the lead remembers the conversation. Say what is next, talk to an agent, or ship it.',
           preview: (a, w) => conversationPreview(a, last, w),
           run: (a) => openConversation(a, { runId: last.id, record: last }),
         }] : []),
         { key: '1', label: 'Start a team run', hint: 'Type a goal, pick a lead and a team; the lead asks you first, then plans, delegates and reviews.', preview: previewStart, run: (a) => a.push(newRunScreen(a)) },
-        { key: '2', label: 'Watch', badge: active ? T.yellow('● running') : '', hint: 'The live dashboard: org chart, tasks, what each agent is doing. ↑↓ + Enter inside to look closer.', preview: previewWatch, run: (a) => { if (active) return a.suspend(() => a.commands.top?.({ _: [], run: active.id }, a.cwd), { pauseAfter: false }); const last = listRuns(a.cwd)[0]; return last ? openConversation(a, { runId: last.id, record: last }) : a.say(a.T.yellow('No team runs here yet: start one with 1.')); } },
+        { key: '2', label: 'Watch', badge: active ? T.yellow('● running') : '', hint: 'The live dashboard: org chart, tasks, what each agent is doing. ↑↓ + Enter inside to look closer.', preview: previewWatch, run: (a) => { if (active) { const { ctl } = openConversation(a, { runId: active.id, record: active }); return ctl.watch(a); } const last = listRuns(a.cwd)[0]; return last ? openConversation(a, { runId: last.id, record: last }) : a.say(a.T.yellow('No team runs here yet: start one with 1.')); } },
         { key: '3', label: 'Conversations', badge: runs.length ? T.muted(`${runs.length}`) : '', hint: 'Every team run is a conversation you can come back to: continue it with more work or changes, talk to its agents, read the report, ship it.', preview: previewRuns, run: (a) => a.push(runsScreen()) },
         { key: '4', label: 'Agents', badge: T.muted(`${agents.length} found`), hint: 'Which agent CLIs are on this machine, their models, how to sign in, connecting headagent over MCP.', preview: previewAgents, run: (a) => a.push(agentsScreen()) },
         { key: '5', label: 'Quick task', hint: 'One task for one agent, the same question to several at once, or a plan → build → review relay.', run: (a) => a.push(quickScreen()) },

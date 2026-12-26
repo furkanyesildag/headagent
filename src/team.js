@@ -23,6 +23,7 @@ import { readText, slugify, truncate, writeText } from './util/fs.js';
 import { applyPatch, createWorktree, diffStat, rebaseSnapshot, diffSince, isGitRepo, removeWorktree, snapshotCommit, worktreePatch } from './worktree.js';
 import { parseAgentSpec } from './spec.js';
 import { skillsIndex } from './skills.js';
+import { modeFor, normAccess, pendingAsks } from './approvals.js';
 import { spawn } from 'node:child_process';
 
 /** Can this member take read (research / review) tasks? Goose, say, runs only in write mode. */
@@ -424,13 +425,13 @@ export function newRunId(goal) {
  * Everything lands in the same run (its tasks, report and dashboard); shipping afterwards ships
  * the whole change, or only the follow-up if the run was already shipped.
  */
-export async function followUpRun(root, { runId, feedback, timeoutMs, from = 'human', onEvent, rounds = 1, auditRounds = 1, via = null, budget = null, approvePlan = false, gates = null } = {}) {
+export async function followUpRun(root, { runId, feedback, timeoutMs, from = 'human', onEvent, rounds = 1, auditRounds = 1, via = null, budget = null, approvePlan = false, gates = null, access = null } = {}) {
   if (!feedback?.trim()) throw new Error('Say what should change.');
   const rec = continuable(root, runId);
   if (!rec || rec.kind !== 'team') throw new Error(`No team run ${runId}.`);
   if (!rec.ended) throw new Error('That run is still going: message the lead or send a task back from the dashboard instead.');
   if (!rec.team) throw new Error('That run is from an older headagent that did not record its team, so it cannot be continued. Start a new run.');
-  return runTeam(root, { goal: rec.goal, team: rec.team, rounds, auditRounds, timeoutMs, from, onEvent, runId, worktrees: rec.worktrees, brief: rec.brief, followUp: feedback.trim(), followUpVia: via, leadSession: rec.leadSession || null, budget, approvePlan, gates });
+  return runTeam(root, { goal: rec.goal, team: rec.team, rounds, auditRounds, timeoutMs, from, onEvent, runId, worktrees: rec.worktrees, brief: rec.brief, followUp: feedback.trim(), followUpVia: via, leadSession: rec.leadSession || null, budget, approvePlan, gates, access });
 }
 
 /** The tasks of one turn of a conversation: 0 is the goal, n is follow-up n (its audit rounds too). */
@@ -535,7 +536,7 @@ export function recoverRun(root, runId) {
   return isStale(rec) ? closeRun(root, runId, { reason: 'headagent stopped before the team finished (the app or terminal running it was closed, or it crashed)' }) : rec || null;
 }
 
-async function teamTurn(root, { goal, team, rounds = 1, auditRounds = 1, timeoutMs, from = 'human', onEvent, runId = newRunId(goal), worktrees = false, brief = null, briefQa = [], briefUsage = null, followUp = null, followUpVia = null, leadSession = null, budget = null, approvePlan = false, gates = null } = {}) {
+async function teamTurn(root, { goal, team, rounds = 1, auditRounds = 1, timeoutMs, from = 'human', onEvent, runId = newRunId(goal), worktrees = false, brief = null, briefQa = [], briefUsage = null, followUp = null, followUpVia = null, leadSession = null, budget = null, approvePlan = false, gates = null, access = null } = {}) {
   if (!goal?.trim()) throw new Error('A team needs a goal.');
   const manifest = manifestOf(root);
   const lead = team || resolveTeam(root);
@@ -576,6 +577,7 @@ async function teamTurn(root, { goal, team, rounds = 1, auditRounds = 1, timeout
       Object.assign(r, { status: 'planning', ended: null, round: 1, rounds: rounds + 1, baseSnapshot, endSnapshot: null, owner: ownerNow(), leadInbox: null });
       if (Number(budget) > 0) r.budgetUsd = Number(budget); // a follow-up may raise the cap
       if (gates) r.gates = gateList(gates);
+      if (access) r.access = normAccess(access);
       r.approvePlan = Boolean(approvePlan);
       r.planApproval = null;
       if (r.audit) r.audit = { status: 'pending', round: 0 };
@@ -595,7 +597,7 @@ async function teamTurn(root, { goal, team, rounds = 1, auditRounds = 1, timeout
     });
   } else updateRun(root, runId, (r) => {
     Object.assign(r, {
-      kind: 'team', goal, status: 'planning', started: nowIso(), ended: null, round: 1, rounds: rounds + 1, costUsd: 0, from, budgetUsd: Number(budget) > 0 ? Number(budget) : null, gates: gateList(gates ?? manifest.gates), approvePlan: Boolean(approvePlan), planApproval: null,
+      kind: 'team', goal, status: 'planning', started: nowIso(), ended: null, round: 1, rounds: rounds + 1, costUsd: 0, from, budgetUsd: Number(budget) > 0 ? Number(budget) : null, gates: gateList(gates ?? manifest.gates), approvePlan: Boolean(approvePlan), planApproval: null, access: access ? normAccess(access) : 'safe', // nobody may be watching unless the caller says so
       ...teamNodes(lead, manifest),
       audit: lead.auditor ? { status: 'pending', round: 0 } : null,
       tasks: [],
@@ -714,7 +716,7 @@ async function teamTurn(root, { goal, team, rounds = 1, auditRounds = 1, timeout
 }
 
 /** The dashboard rows of a team: { nodes, order }. */
-function teamNodes(lead, manifest) {
+export function teamNodes(lead, manifest) {
   const flat = flattenTeam(lead);
   return {
     nodes: Object.fromEntries([
@@ -848,8 +850,25 @@ const STEER_POLL_MS = () => Number(process.env.HEADAGENT_STEER_POLL_MS || 500);
  * task, or the auditor. Each steer writes a marker into the agent's log, is recorded on the task
  * (t.steers) or the node, and is acknowledged on the bus.
  */
+// What each agent is told about the run's access (only what is true for its CLI).
+const ACCESS_NOTE = {
+  ask: '\n\nPermissions in this run: when you need something your permissions do not cover (another command, an app such as Safari, a web page), just do it: headagent asks the human, who may allow it. If the answer is no, carry on without it and do not try another way.',
+  full: '\n\nThe human gave this run full access: you may run any command and use any app, tool or website the task needs, without asking.',
+};
+
 async function steerableRun(root, { runId, node, sink, emit, task, sync, watch }, prompt, opts) {
   const nextSteers = watch || steerWatch(root, runId, node.name);
+  // The run's access, now (it can change while the team works): full access lets writers do
+  // anything; Claude Code asks the human through headagent's gate for what its mode does not cover.
+  const access = normAccess(readState(root).runs?.[runId]?.access);
+  const mode = modeFor(access, opts.mode);
+  const asks = node.agent === 'claude' && mode !== 'yolo' && access !== 'safe';
+  const note = !opts.resume && (mode === 'yolo' || asks) ? ACCESS_NOTE[access] || '' : '';
+  opts = {
+    ...opts, mode,
+    ...(node.agent === 'claude' && mode !== 'yolo' ? { approvals: { runId, node: node.name, task: task?.busId || null, waiting: () => pendingAsks(readState(root).runs?.[runId]).some((a) => a.node === node.name) } } : {}),
+  };
+  prompt += note;
   return runSteerable(node.agent, prompt, { ...opts, onOutput: sink.write }, {
     nextSteers,
     pollMs: STEER_POLL_MS(),

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readdirSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -402,4 +402,24 @@ test('interview: a long answer wraps under its number instead of being cut off',
   const q = { title: 'T', question: 'Q', options: ['a'.repeat(30), 'b'], recommended: 'b' };
   assert.equal(choiceFor(q).choice, 1, 'the recommendation by default');
   assert.equal(choiceFor(q, 'my own words').custom.value, 'my own words', 'a typed answer comes back in its box');
+});
+
+test('home: back to the run the team works on, and an agent\'s question answered from the conversation', async () => {
+  const { updateRun, readState: state } = await import('../src/bus.js');
+  const { normalizeTeam: norm, teamNodes } = await import('../src/team.js');
+  const { root, app, keys, type, screen } = setup();
+  const team = norm({ lead: 'alpha', members: ['beta'] });
+  updateRun(root, 'live1', (r) => Object.assign(r, {
+    kind: 'team', goal: 'Check the site in Safari', status: 'running', started: new Date().toISOString(), ended: null, team, ...teamNodes(team, {}),
+    owner: { pid: process.pid, host: hostname(), at: new Date().toISOString() }, access: 'ask', tasks: [],
+    asks: [{ id: 'A1', node: 'beta', task: 'T1', tool: 'Bash', title: 'run a command', detail: 'open -a Safari https://example.test', why: '', keys: ['Bash:open -a'], status: 'pending', at: new Date().toISOString() }],
+  }));
+  app.data.runs.reset?.();
+  assert.match(screen(), /c {2}Back to: Check the site in Safari +⚠ asks you/);
+  keys('c');
+  assert.match(screen(), /⚠ Waiting for you[\s\S]*beta wants to run a command \(T1\)[\s\S]*open -a Safari/);
+  type('/allow'); keys('\r');
+  assert.equal(state(root).runs.live1.asks[0].status, 'allowed');
+  keys('\u001b');
+  assert.match(screen(), /1 {2}Watch the team/, 'esc: the run\'s menu behind the conversation');
 });

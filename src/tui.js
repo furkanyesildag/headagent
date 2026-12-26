@@ -11,6 +11,7 @@ import { latestRun, listAgents, listLeases, postSteer, readLog, readState, timel
 import { readText } from './util/fs.js';
 import { join } from 'node:path';
 import { activityTree } from './runners.js';
+import { answerApproval, pendingAsks } from './approvals.js';
 import { box, columns, cut, keyBar, pad, padLeft, PALETTE, stripAnsi, theme, vlen } from './theme.js';
 
 const ESC = '\x1b[';
@@ -70,7 +71,7 @@ function msgLine(m, T, nodes, width) {
   const kind = {
     task: T.cyan('assign'), result: m.data?.status === 'failed' || /FAILED/.test(m.text) ? T.red('result') : T.green('result'),
     plan: T.magenta('plan'), review: T.magenta('review'), audit: T.magenta('audit'), lease: T.yellow('lease'), status: m.data?.steer ? T.accent('steer') : T.muted('status'), message: isBlocker(m) ? T.yellow('blocked') : T.bold('msg'),
-    steer: T.accent('✉ steer'),
+    steer: T.accent('✉ steer'), ask: T.yellow('asks'),
   }[m.kind] || T.muted(m.kind || 'msg');
   const t = new Date(m.ts).toLocaleTimeString([], { hour12: false });
   const route = pad(`${who(m.from)} ${T.faint('→')} ${to}`, width > 70 ? 22 : 16);
@@ -202,7 +203,11 @@ function messageLines(T, snap, m, width) {
 /** A live run whose lead waits for you to approve its plan: { lead }, else null. */
 export function approvalTarget(snap) {
   const run = snap?.run;
-  if (!run || run.ended || snap.demo || run.planApproval?.status !== 'pending') return null;
+  if (!run || run.ended || snap.demo) return null;
+  // An agent's question comes first: it is waiting with its work half done.
+  const ask = pendingAsks(run)[0];
+  if (ask) return { ask, more: pendingAsks(run).length - 1 };
+  if (run.planApproval?.status !== 'pending') return null;
   const lead = Object.entries(run.nodes || {}).find(([, n]) => n.depth === 0 && !n.auditor)?.[0] || 'lead';
   return { lead };
 }
@@ -275,7 +280,8 @@ export function followUpTarget(snap) {
 
 /** The one-line message input that replaces the key bar while you write to an agent. */
 function composeBar(T, compose, W) {
-  const head = compose.planChange ? ` ${T.accent('↻')} ${T.muted('change the plan of')} ${T.bold(compose.to)} ${T.accent('›')} `
+  const head = compose.deny ? ` ${T.yellow('✗')} ${T.muted('no to')} ${T.bold(compose.to)}${T.muted(', and why (optional)')} ${T.accent('›')} `
+    : compose.planChange ? ` ${T.accent('↻')} ${T.muted('change the plan of')} ${T.bold(compose.to)} ${T.accent('›')} `
     : compose.followUp ? ` ${T.accent('↻')} ${T.muted('ask')} ${T.bold(compose.to)} ${T.muted('for changes')} ${T.accent('›')} `
     : ` ${T.accent(compose.revise ? '↺' : '✉')} ${T.muted(compose.revise ? 'revise' : compose.chat ? 'talk to' : 'to')} ${T.bold(compose.to)}${compose.task ? T.muted(` ${compose.chat ? 'about' : 'on'} ${compose.task}`) : ''} ${T.accent('›')} `;
   const keys = `${T.accent(T.bold('⏎'))} ${T.muted('send')}${T.faint('  ·  ')}${T.accent(T.bold('esc'))} ${T.muted('cancel')} `;
@@ -319,6 +325,20 @@ export function renderDashboard(snap, { width = 100, height = 34, color = true, 
   const RW = W - LW - 1;
   const left = [];
   const rightCol = [];
+
+  // ---- an agent asking for a permission: on top, where it cannot be missed
+  const asks = run && !run.ended ? pendingAsks(run) : [];
+  if (asks.length) {
+    const q = asks[0];
+    const IW = LW - 4;
+    const lines = [
+      `${T.vendor(run.nodes?.[q.node]?.agent, T.bold(q.node))} ${T.muted(`wants to ${q.title}${q.task ? ` · ${q.task}` : ''}`)}  ${T.faint(`asked ${fmtDuration(now - Date.parse(q.at))} ago`)}`,
+      ...wrapText(q.detail, IW - 2, '  ').slice(0, 4).map((l) => T.cyan(l)),
+      ...(q.why ? wrapText(q.why, IW - 2, '  ').slice(0, 1).map((l) => T.muted(l)) : []),
+      ...(interactive && steer ? [`${T.accent(T.bold('y'))} ${T.muted('allow')}   ${T.accent(T.bold('a'))} ${T.muted(`always allow ${cut(q.keys.map((k) => k.replace(/^Bash:/, '')).join(', '), 28)} in this run`)}   ${T.accent(T.bold('n'))} ${T.muted('no')}`] : []),
+    ];
+    left.push(...box(T, { title: T.yellow(T.bold(`⚠ Waiting for you${asks.length > 1 ? ` · ${asks.length} questions` : ''}`)), right: T.faint('full access: Conversation → /models'), lines, width: LW, active: true }));
+  }
 
   // ---- organization
   if (run) {
@@ -535,9 +555,10 @@ export function renderDashboard(snap, { width = 100, height = 34, color = true, 
   const canFollow = interactive && steer && followUpTarget(snap);
   const canApprove = interactive && steer && approvalTarget(snap);
   const keys = interactive && run
-    ? [...(canApprove ? [['a', 'approve plan'], ['e', 'change it']] : []), ['↑↓', 'select'], ['⏎', sel?.type === 'msg' ? 'read' : 'open'], ...(canSteer ? [['m', 'message']] : []), ...(canRevise ? [['r', 'revise']] : []), ...(canFollow ? [['c', 'continue']] : []), ...(canChat ? [['m', `talk to ${canChat.to}`]] : []), ...(run.brief ? [['b', 'brief']] : []), ['q', quitLabel]]
+    ? [...(canApprove?.ask ? [['y', 'allow'], ['a', 'always'], ['n', 'no']] : canApprove ? [['a', 'approve plan'], ['e', 'change it']] : []), ['↑↓', 'select'], ['⏎', sel?.type === 'msg' ? 'read' : 'open'], ...(canSteer ? [['m', 'message']] : []), ...(canRevise ? [['r', 'revise']] : []), ...(canFollow ? [['c', 'continue']] : []), ...(canChat ? [['m', `talk to ${canChat.to}`]] : []), ...(run.brief ? [['b', 'brief']] : []), ['q', quitLabel]]
     : [['q', 'quit'], ...(run ? [] : [['headagent', 'start a team']])];
-  const waiting = run?.planApproval?.status === 'pending' && !run.ended ? T.yellow(`Plan waits for your OK (${run.planApproval.tasks} tasks)`) : '';
+  const asking = run && !run.ended ? pendingAsks(run) : [];
+  const waiting = asking.length ? T.yellow(`${asking[0].node} waits for your answer${asking.length > 1 ? ` (+${asking.length - 1})` : ''}`) : run?.planApproval?.status === 'pending' && !run.ended ? T.yellow(`Plan waits for your OK (${run.planApproval.tasks} tasks)`) : '';
   const bar = compose ? composeBar(T, compose, W) : keyBar(T, keys, notice || waiting || endMsg || (run ? T.faint(run.ended ? 'report in .headagent/runs/' : 'headagent log -f for every message') : ''), W);
   return [header, ...body.slice(0, bodyH), bar].map((l) => cut(l, W)).join('\n');
 }
@@ -561,14 +582,21 @@ export function dashKey(state, key, count, tabs = 1, target = null, revise = nul
     }
     if (!submit) return { ...s, compose: { ...s.compose, text } };
     const msg = text.trim();
+    // Saying no to a question: the reason is optional, Enter with nothing typed just says no.
+    if (s.compose.deny) return { ...s, compose: null, send: { ask: s.compose.deny, allow: false, note: msg } };
     return msg ? { ...s, compose: null, send: { to: s.compose.to, task: s.compose.task, text: msg, ...(s.compose.revise ? { revise: true } : {}), ...(s.compose.chat ? { chat: true } : {}), ...(s.compose.followUp ? { followUp: true } : {}), ...(s.compose.planChange ? { planChange: true } : {}) } } : { ...s, compose: null };
   }
   const up = key === '\u001b[A' || key === 'k';
   const down = key === '\u001b[B' || key === 'j';
   if (key === 'q' || key === '\u0003') return { ...s, quit: true };
   // A plan waiting for approval: a approves it, e writes the change the lead should make.
-  if (approval && key === 'a') return { ...s, send: { approve: true } };
-  if (approval && key === 'e') return { ...s, compose: { to: approval.lead, text: '', planChange: true } };
+  if (approval?.ask) {
+    if (key === 'y') return { ...s, send: { ask: approval.ask.id, allow: true } };
+    if (key === 'a') return { ...s, send: { ask: approval.ask.id, allow: true, always: true } };
+    if (key === 'n') return { ...s, compose: { to: approval.ask.node, text: '', deny: approval.ask.id } };
+  }
+  if (approval?.lead && key === 'a') return { ...s, send: { approve: true } };
+  if (approval?.lead && key === 'e') return { ...s, compose: { to: approval.lead, text: '', planChange: true } };
   if (key === 'm' && target) return { ...s, compose: { to: target.to, task: target.task || null, text: '' } };
   if (key === 'r' && revise) return { ...s, compose: { to: revise.to, task: revise.task || null, text: '', revise: true } };
   if (key === 'm' && chat && s.view !== 'text') return { ...s, compose: { to: chat.to, task: chat.task || null, text: '', chat: true } };
@@ -826,7 +854,14 @@ export async function liveDashboard(getSnap, { interval = 250, signal, done, out
     const wasMain = ui.view === 'main';
     ui = dashKey(ui, String(k), rowsOf(current).length, detailTabs(sel, ui.view).length, target, revise, chat, follow, approval);
     if (wasMain) ui.pick = ui.selected >= 0 ? rowsOf(current)[ui.selected] || null : null;
-    if (ui.send?.approve || ui.send?.planChange) {
+    if (ui.send?.ask) {
+      const { ask, allow, always, note } = ui.send;
+      try {
+        const a = answerApproval(current.root, { runId: current.run?.id, id: ask, allow, always, note, from });
+        notice = { text: allow ? T.green(`✓ ${a.node} may ${a.title}${always ? ' (always, this run)' : ''}`) : T.yellow(`✗ told ${a.node} no`), until: Date.now() + 5000 };
+      } catch (e) { notice = { text: T.red(e.message), until: Date.now() + 5000 }; }
+      delete ui.send;
+    } else if (ui.send?.approve || ui.send?.planChange) {
       const { text, planChange } = ui.send;
       import('./team.js').then(({ answerPlan }) => {
         answerPlan(current.root, { runId: current.run?.id, ...(planChange ? { change: text } : { approve: true }), from });
@@ -889,9 +924,14 @@ export async function liveDashboard(getSnap, { interval = 250, signal, done, out
       out.write(`${ESC}H${screen.split('\n').map((l) => `${l}${ESC}K`).join('\n')}${ESC}J`);
     };
     redraw = () => { if (current && !quit) paint(false); };
+    let rang = new Set();
     for (;;) {
       const snap = getSnap();
       current = snap;
+      // A new question rings the terminal's bell once, so you hear it from another window.
+      const asked = pendingAsks(snap?.run).map((a) => a.id);
+      if (asked.some((id) => !rang.has(id))) out.write('\x07');
+      rang = new Set(asked);
       paint(true);
       if (ui.view !== 'main') last = renderDashboard(snap, { width: (out.columns || 101) - 1, height: out.rows || 34, color, now: now(), frame, readLog });
       if (quit || signal?.aborted) break;

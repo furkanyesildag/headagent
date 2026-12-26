@@ -7,7 +7,7 @@
 //   "agents": { "codex": { "command": ["codex", "exec", "--sandbox", "workspace-write", "{prompt}"], "output": "text" } }
 
 import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, isAbsolute, join, resolve as resolvePath } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -677,7 +677,20 @@ export function delegatePrompt({ task, agent, from, mode = 'read', role, context
  *   signal     an AbortSignal: stop the CLI (SIGTERM, then SIGKILL after 5s); the result has stopped: true
  * @returns {Promise<{agent, ok, output, exitCode, durationMs, stderr, session?, usage?, stopped?, error?}>}
  */
-export function runAgent(agent, prompt, { cwd = process.cwd(), mode = 'read', timeoutMs = 15 * 60_000, manifest = {}, from, onStart, model, name, busRoot, onOutput, onSession, resume, signal, asTool = false, images, effort } = {}) {
+/** The permission prompt tool Claude Code calls in a team run (headagent's gate, see approvals.js). */
+export const GATE_TOOL = 'mcp__headagent_gate__approve';
+
+/**
+ * Flags that make Claude Code ask the human (through headagent's gate) instead of refusing what
+ * its permissions do not cover. approvals: { root, runId, node, task }.
+ */
+export function gateArgs(ctx, approvals) {
+  const file = join(ctx.tmp, 'gate.json');
+  writeFileSync(file, JSON.stringify({ mcpServers: { headagent_gate: { type: 'stdio', command: process.execPath, args: [HEADAGENT_BIN, 'mcp'], env: { HEADAGENT_GATE: '1', HEADAGENT_ROOT: approvals.root, HEADAGENT_RUN: approvals.runId, HEADAGENT_AGENT: approvals.node || '', HEADAGENT_TASK: approvals.task || '' } } } }));
+  return ['--mcp-config', file, '--permission-prompt-tool', GATE_TOOL];
+}
+
+export function runAgent(agent, prompt, { cwd = process.cwd(), mode = 'read', timeoutMs = 15 * 60_000, manifest = {}, from, onStart, model, name, busRoot, onOutput, onSession, resume, signal, asTool = false, images, effort, approvals = null } = {}) {
   const started = Date.now();
   const depth = currentDepth();
   const fail = (error) => Promise.resolve({ agent, ok: false, output: '', exitCode: null, durationMs: 0, stderr: '', error });
@@ -691,7 +704,9 @@ export function runAgent(agent, prompt, { cwd = process.cwd(), mode = 'read', ti
   if (runner.modes && !runner.modes.includes(mode)) return fail(`${runner.label} runs only in ${runner.modes.join(' or ')} mode here, not ${mode}: give it a writing task, or another agent the ${mode} work.`);
   if (resume && !runner.resumable) return fail(`${runner.label} cannot resume a session.`);
   const ctx = { tmp: mkdtempSync(join(tmpdir(), 'headagent-run-')), model, effort, resume, cwd, images, verify: verifyCmds(manifest) };
-  const args = runner.args(prompt, mode, ctx);
+  // Asking the human works with Claude Code's own flags only (not a repo's custom command for it).
+  const gated = Boolean(approvals?.runId) && agent === 'claude' && mode !== 'yolo' && !manifest.agents?.claude?.command;
+  const args = [...runner.args(prompt, mode, ctx), ...(gated ? gateArgs(ctx, { root: busRoot || cwd, ...approvals }) : [])];
   const bin = runner.binFor?.(ctx) || runner.bin;
   const env = {
     ...process.env,
@@ -702,6 +717,8 @@ export function runAgent(agent, prompt, { cwd = process.cwd(), mode = 'read', ti
     HEADAGENT_ROOT: busRoot || cwd, // a worktree member still talks to the main repo's bus
     ...(from ? { HEADAGENT_PARENT: from } : {}),
     ...(runner.env?.(mode, ctx) || {}),
+    // A question to the human may wait a while: Claude Code must not give up on the gate's answer.
+    ...(gated ? { MCP_TOOL_TIMEOUT: String(Math.max(timeoutMs, 30 * 60_000)) } : {}),
   };
 
   return new Promise((resolve) => {
@@ -729,7 +746,9 @@ export function runAgent(agent, prompt, { cwd = process.cwd(), mode = 'read', ti
       child.kill('SIGTERM');
       setTimeout(() => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); }, 5000).unref();
     };
-    const timer = setTimeout(() => { timedOut = true; kill(); }, timeoutMs);
+    // While the agent waits for the human's answer to a question, its time does not run out.
+    const arm = (ms) => setTimeout(() => { let waiting = false; try { waiting = Boolean(approvals?.waiting?.()); } catch { /* best-effort */ } if (waiting) { timer = arm(60_000); return; } timedOut = true; kill(); }, ms);
+    let timer = arm(timeoutMs);
     const onAbort = () => { if (!stopped) { stopped = true; kill(); } };
     if (signal?.aborted) onAbort(); else signal?.addEventListener('abort', onAbort, { once: true });
     const watchSession = (chunk) => {
