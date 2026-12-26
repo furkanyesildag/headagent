@@ -401,7 +401,7 @@ headagent screen live on                    # let it really click and type (off 
 It is a member like any other, but only when you name it. Automatic teams, relays and auditors never pick it.
 
 \`\`\`
-headagent team "add a dark mode toggle" --members codex@gpt-5.5,ui=screen@anthropic/claude-opus-5-5
+headagent team "add a dark mode toggle" --members codex@gpt-5.5,ui=screen@anthropic/claude-opus-5-6
 \`\`\`
 
 The lead is told what it can do: it gives the screen agent UI checks after the code they check is written. In \`read\` mode the screen agent only looks; in \`check\` and \`write\` mode it clicks and types. It never edits files. Screen tasks run one at a time, because there is one screen.
@@ -419,7 +419,7 @@ Any model that reads images. \`--model\`, or \`headagent screen model <name>\` t
 
 | Name | Needs |
 |---|---|
-| \`anthropic:claude-opus-5-5\` | \`ANTHROPIC_API_KEY\` |
+| \`anthropic:claude-opus-5-6\` | \`ANTHROPIC_API_KEY\` |
 | \`openai:gpt-5.5\` | \`OPENAI_API_KEY\` |
 | \`gemini:gemini-3-pro\` | \`GEMINI_API_KEY\` |
 | \`openrouter:<vendor/model>\` | \`OPENROUTER_API_KEY\` |

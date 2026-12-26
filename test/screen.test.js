@@ -138,14 +138,14 @@ test('drivers: picked from the OS and session; missing tools are named with a fi
 // ------------------------------------------------------------------ brains
 
 test('brain: names, defaults, image size per model', () => {
-  assert.deepEqual(parseBrain('anthropic:claude-opus-5-5'), { vendor: 'anthropic', model: 'claude-opus-5-5' });
+  assert.deepEqual(parseBrain('anthropic:claude-opus-5-6'), { vendor: 'anthropic', model: 'claude-opus-5-6' });
   assert.deepEqual(parseBrain('openrouter/anthropic/claude-haiku-5-5'), { vendor: 'openrouter', model: 'anthropic/claude-haiku-5-5' });
   assert.deepEqual(parseBrain('claude'), { vendor: 'claude', model: null });
-  assert.deepEqual(parseBrain('anthropic'), { vendor: 'anthropic', model: 'claude-opus-5-5' });
+  assert.deepEqual(parseBrain('anthropic'), { vendor: 'anthropic', model: 'claude-opus-5-6' });
   assert.throws(() => parseBrain('acme:x'), /Unknown screen model/);
   assert.throws(() => parseBrain('ollama'), /Say which ollama model/);
   // A team member names it as screen@<model>.
-  assert.deepEqual(parseBrain(parseAgentSpec('screen@anthropic/claude-opus-5-5').model), { vendor: 'anthropic', model: 'claude-opus-5-5' });
+  assert.deepEqual(parseBrain(parseAgentSpec('screen@anthropic/claude-opus-5-6').model), { vendor: 'anthropic', model: 'claude-opus-5-6' });
 
   assert.equal(defaultBrain({ env: { OPENAI_API_KEY: 'k' } }).vendor, 'openai');
   assert.equal(defaultBrain({ env: { ANTHROPIC_API_KEY: 'k', OPENAI_API_KEY: 'k' } }).vendor, 'anthropic');
@@ -153,14 +153,14 @@ test('brain: names, defaults, image size per model', () => {
   assert.equal(defaultBrain({ env: {}, has: (b) => b === 'codex' }).vendor, 'codex');
   assert.equal(defaultBrain({ env: {} }), null);
 
-  assert.equal(imageTier(parseBrain('anthropic:claude-opus-5-5')), TIERS.high);
+  assert.equal(imageTier(parseBrain('anthropic:claude-opus-5-6')), TIERS.high);
   assert.equal(imageTier(parseBrain('anthropic:claude-opus-4-6')), TIERS.standard);
   assert.equal(imageTier(parseBrain('openai:gpt-5.5')), TIERS.standard);
 });
 
 test('brain: request and answer shapes for Anthropic, OpenAI-compatible and Gemini', () => {
   const png = Buffer.from('PNG');
-  const a = buildRequest(parseBrain('anthropic:claude-opus-5-5'), { system: 'S', text: 'T', png, env: { ANTHROPIC_API_KEY: 'k' } });
+  const a = buildRequest(parseBrain('anthropic:claude-opus-5-6'), { system: 'S', text: 'T', png, env: { ANTHROPIC_API_KEY: 'k' } });
   assert.equal(a.url, 'https://api.anthropic.com/v1/messages');
   assert.equal(a.headers['x-api-key'], 'k');
   assert.equal(a.headers['anthropic-version'], '2023-06-01');
@@ -187,7 +187,7 @@ test('brain: request and answer shapes for Anthropic, OpenAI-compatible and Gemi
 test('brain: an overloaded API is tried again; a CLI model gets the screenshot as a file', async () => {
   let calls = 0;
   const fetch = async () => { calls++; return calls === 1 ? new Response('{"error":{"message":"busy"}}', { status: 529 }) : new Response(JSON.stringify({ content: [{ type: 'text', text: 'done "ok"' }] }), { status: 200 }); };
-  const b = makeBrain('anthropic:claude-opus-5-5', { env: { ANTHROPIC_API_KEY: 'k' }, fetch });
+  const b = makeBrain('anthropic:claude-opus-5-6', { env: { ANTHROPIC_API_KEY: 'k' }, fetch });
   assert.equal((await b.ask({ system: 'S', text: 'T', png: Buffer.from('x') })).text, 'done "ok"');
   assert.equal(calls, 2);
   const bad = makeBrain('openai:gpt-5.5', { env: { OPENAI_API_KEY: 'k' }, fetch: async () => new Response('{"error":{"message":"no such model"}}', { status: 404 }) });
@@ -312,9 +312,9 @@ test('screen runner: a team member runs headagent screen headlessly, live when y
 test('screen agent is opt-in: never picked automatically, described to the lead', () => {
   assert.ok(!installedAgents().some((a) => a.id === 'screen'));
   assert.ok(installedAgents({}, { all: true }).find((a) => a.id === 'screen')?.optIn);
-  const lead = normalizeTeam({ lead: 'claude', members: ['codex', 'screen@anthropic/claude-opus-5-5:ui'] });
+  const lead = normalizeTeam({ lead: 'claude', members: ['codex', 'screen@anthropic/claude-opus-5-6:ui'] });
   const p = planPrompt({ goal: 'g', lead, manifest: {} });
-  assert.match(p, /- ui: Screen agent · anthropic\/claude-opus-5-5 — ui — sees the screen and uses the mouse and keyboard/);
+  assert.match(p, /- ui: Screen agent · anthropic\/claude-opus-5-6 — ui — sees the screen and uses the mouse and keyboard/);
   assert.match(p, /The screen agent works on this machine's one screen/);
   assert.doesNotMatch(normalizeTeam({ lead: 'claude', members: ['codex'] }) && planPrompt({ goal: 'g', lead: normalizeTeam({ lead: 'claude', members: ['codex'] }), manifest: {} }), /screen agent/);
 });

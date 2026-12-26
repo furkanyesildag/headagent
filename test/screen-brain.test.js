@@ -83,7 +83,7 @@ test('lineSplitter: complete lines only, \\r\\n handled, flush gives the rest', 
 
 test('askStream: Anthropic text arrives piece by piece; thinking is skipped; usage and time to first token', async () => {
   const fetch = fakeFetch(sse(anthropicStream(['# see', 'n\nclick 1', ' 2\n', 'done "x"']).flatMap((c) => [c.slice(0, 7), c.slice(7)])));
-  const b = makeBrain('anthropic:claude-opus-5-5', { env: { ANTHROPIC_API_KEY: 'k' }, fetch });
+  const b = makeBrain('anthropic:claude-opus-5-6', { env: { ANTHROPIC_API_KEY: 'k' }, fetch });
   const deltas = [];
   const lines = [];
   const split = lineSplitter((l) => lines.push(l));
@@ -100,16 +100,16 @@ test('askStream: Anthropic text arrives piece by piece; thinking is skipped; usa
   assert.equal(fetch.calls[0].headers['anthropic-beta'], 'server-side-fallback-2026-07-01');
   assert.equal(body.messages[0].content[0].type, 'image');
   // ask() is unchanged: no stream field.
-  assert.equal(buildRequest(parseBrain('anthropic:claude-opus-5-5'), { ...ask, env: { ANTHROPIC_API_KEY: 'k' } }).body.stream, undefined);
+  assert.equal(buildRequest(parseBrain('anthropic:claude-opus-5-6'), { ...ask, env: { ANTHROPIC_API_KEY: 'k' } }).body.stream, undefined);
 });
 
 test('askStream: a refusal is the same "declined" error as ask(); a stream error after text is not retried', async () => {
   const env = { ANTHROPIC_API_KEY: 'k' };
-  const refused = makeBrain('anthropic:claude-opus-5-5', { env, fetch: fakeFetch(sse(anthropicStream([], { refusal: true }))) });
+  const refused = makeBrain('anthropic:claude-opus-5-6', { env, fetch: fakeFetch(sse(anthropicStream([], { refusal: true }))) });
   await assert.rejects(refused.askStream(ask), /declined/);
 
   const fetch = fakeFetch(sse([...anthropicStream(['click 1 2\n']).slice(0, 4), ev('error', { type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } })]));
-  const late = makeBrain('anthropic:claude-opus-5-5', { env, fetch });
+  const late = makeBrain('anthropic:claude-opus-5-6', { env, fetch });
   const got = [];
   await assert.rejects(late.askStream({ ...ask, onText: (t) => got.push(t) }), /overloaded_error: Overloaded/);
   assert.deepEqual(got, ['click 1 2\n']);
@@ -123,12 +123,12 @@ test('askStream: busy before the first byte is tried again (HTTP 529, or an over
     sse([ev('error', { type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } })]),
     sse(anthropicStream(['done "ok"'])),
   );
-  const b = makeBrain('anthropic:claude-opus-5-5', { env, fetch });
+  const b = makeBrain('anthropic:claude-opus-5-6', { env, fetch });
   const r = await b.askStream(ask);
   assert.equal(r.text, 'done "ok"');
   assert.equal(fetch.calls.length, 3);
 
-  const bad = makeBrain('anthropic:claude-opus-5-5', { env, fetch: fakeFetch(new Response('{"error":{"message":"invalid x-api-key"}}', { status: 401 })) });
+  const bad = makeBrain('anthropic:claude-opus-5-6', { env, fetch: fakeFetch(new Response('{"error":{"message":"invalid x-api-key"}}', { status: 401 })) });
   await assert.rejects(bad.askStream(ask), /401: invalid x-api-key/);
 });
 
@@ -170,7 +170,7 @@ test('askStream: Gemini streams from streamGenerateContent?alt=sse', async () =>
 test('askStream: aborting cancels a stream that is still open', async () => {
   const ctl = new AbortController();
   const fetch = fakeFetch(sse(anthropicStream(['click 1 1\n']).slice(0, 4), { hang: true }));
-  const b = makeBrain('anthropic:claude-opus-5-5', { env: { ANTHROPIC_API_KEY: 'k' }, fetch });
+  const b = makeBrain('anthropic:claude-opus-5-6', { env: { ANTHROPIC_API_KEY: 'k' }, fetch });
   const got = [];
   await assert.rejects(b.askStream({ ...ask, signal: ctl.signal, onText: (t) => { got.push(t); setTimeout(() => ctl.abort(), 5); } }), { name: 'AbortError' });
   assert.deepEqual(got, ['click 1 1\n']);
@@ -214,7 +214,7 @@ test('decide: names and defaults', () => {
   assert.deepEqual(parseDecider('ollama:qwen3'), { vendor: 'ollama', model: 'qwen3' });
   assert.throws(() => parseDecider('acme:x'), /Unknown screen model/);
 
-  assert.equal(defaultDecider({ env: {}, brain: parseBrain('anthropic:claude-opus-5-5') }), 'anthropic:claude-haiku-5-5');
+  assert.equal(defaultDecider({ env: {}, brain: parseBrain('anthropic:claude-opus-5-6') }), 'anthropic:claude-haiku-5-5');
   assert.equal(defaultDecider({ env: {}, brain: makeBrain('openai:gpt-5.5', { env: {} }) }), 'openai:gpt-5.5', 'a brain object works too');
   assert.equal(defaultDecider({ env: {}, brain: parseBrain('ollama:qwen2.5vl') }), 'ollama:qwen2.5vl');
   assert.equal(defaultDecider({ env: {}, brain: parseBrain('claude') }), 'local');
@@ -359,7 +359,7 @@ test('decide: request shape helper keeps the brain request and adds only the str
   const plain = buildDecisionRequest(parseBrain('ollama:qwen3'), { system: 'S', text: 'T', env: {}, structured: false });
   assert.equal(plain.body.response_format, undefined);
   assert.deepEqual(plain.body.messages[1].content, [{ type: 'text', text: 'T' }]);
-  const opus = buildDecisionRequest(parseBrain('anthropic:claude-opus-5-5'), { system: 'S', text: 'T', env: { ANTHROPIC_API_KEY: 'k' } });
+  const opus = buildDecisionRequest(parseBrain('anthropic:claude-opus-5-6'), { system: 'S', text: 'T', env: { ANTHROPIC_API_KEY: 'k' } });
   assert.equal(opus.body.max_tokens, 1024);
   assert.equal(opus.body.fallbacks, 'default', 'a Claude 5 decider keeps its server-side fallback');
 });

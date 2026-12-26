@@ -401,7 +401,7 @@ export function newRunScreen(app) {
   function typeModelLines(T, w) {
     if (!st.typeModel) return [];
     const label = agents.find((x) => x.id === st.typeModel.agent)?.label || st.typeModel.agent;
-    return ['', ...box(T, { width: Math.max(20, w - 2), active: true, title: T.muted(`a model for ${label} (its CLI must know the name)`), lines: fieldLines(T, st.typeModel.f, Math.max(10, w - 6), { placeholder: st.typeModel.agent === 'claude' ? 'e.g. opus, or claude-opus-5-5' : 'the model name, as its CLI takes it', maxLines: 1 }) })];
+    return ['', ...box(T, { width: Math.max(20, w - 2), active: true, title: T.muted(`a model for ${label} (its CLI must know the name)`), lines: fieldLines(T, st.typeModel.f, Math.max(10, w - 6), { placeholder: st.typeModel.agent === 'claude' ? 'e.g. opus, or claude-opus-5-6' : 'the model name, as its CLI takes it', maxLines: 1 }) })];
   }
 
   function editor(a, w) {
@@ -1233,9 +1233,11 @@ function teamEditScreen(app, ctl) {
         if (key === '\r' || key === ' ') {
           const model = modelChoices(st.models, cur.agent)[0] || undefined;
           def.members.push({ agent: cur.agent, model, mode: 'write', members: [] });
+          // Its name now (claude-2), as the team will call it, so you see who you added.
+          try { const named = teamDef(normalizeTeam(def)); def.members.at(-1).name = named.members.at(-1).name; } catch { /* named on save */ }
           st.dirty = true;
-          st.row = def.members.length; // on the new member
-          a.say(a.T.green(`✓ ${label(cur.agent)} joins the team from the next turn.`));
+          st.row = 1 + def.members.length; // on the new member (row 0 is what agents may do, 1 the lead)
+          a.say(a.T.green(`✓ ${def.members.at(-1).name || label(cur.agent)} joins the team from the next turn. x takes them off again.`));
         }
       } else if (cur) {
         const node = cur.node;
@@ -1277,7 +1279,7 @@ function teamEditScreen(app, ctl) {
         const model = on ? chooser(T, st.models ? name : `${spin(a)} models…`, true) : T.muted(name);
         lines.push(`${mark} ${pad(T.bold(cut(n.name, 14)), 15)} ${pad(vend(T, n.agent, label(n.agent)), 14)} ${model}${effortTag(T, n.effort)}${n.parallel > 1 ? T.cyan(` ×${n.parallel}`) : ''}${row.kind === 'lead' ? T.faint('  lead') : row.kind === 'auditor' ? T.faint('  auditor') : ''}`);
       });
-      if (st.typeModel) lines.push('', ...box(T, { width: Math.max(20, w - 2), active: true, title: T.muted(`a model for ${label(st.typeModel.agent)} (its CLI must know the name)`), lines: fieldLines(T, st.typeModel.f, Math.max(10, w - 6), { placeholder: st.typeModel.agent === 'claude' ? 'e.g. opus, or claude-opus-5-5' : 'the model name, as its CLI takes it', maxLines: 1 }) }));
+      if (st.typeModel) lines.push('', ...box(T, { width: Math.max(20, w - 2), active: true, title: T.muted(`a model for ${label(st.typeModel.agent)} (its CLI must know the name)`), lines: fieldLines(T, st.typeModel.f, Math.max(10, w - 6), { placeholder: st.typeModel.agent === 'claude' ? 'e.g. opus, or claude-opus-5-6' : 'the model name, as its CLI takes it', maxLines: 1 }) }));
       lines.push('', T.faint('←→ model · t thinking · + type a model · p tasks at once · x take a member off'));
       return box(T, { title: `${T.bold('The team')} ${T.muted(`· ${cut(rec0.goal || '', 40)}`)}`, right: st.dirty ? T.yellow('changed') : '', lines, width: W, height: H, active: true, selectRow: sel });
     },

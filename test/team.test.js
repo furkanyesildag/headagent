@@ -57,7 +57,7 @@ test('runners pass the model flag each CLI expects', () => {
 test('normalizeTeam: unique names, read-only roles, nested sub-teams', () => {
   const t = normalizeTeam({
     lead: 'claude@claude-fable-5-2',
-    members: ['codex@gpt-5.5:backend', 'codex@gpt-5.5:backend', 'claude@claude-sonnet-5-5:review',
+    members: ['codex@gpt-5.5:backend', 'codex@gpt-5.5:backend', 'claude@claude-sonnet-5-6:review',
       { name: 'frontend', agent: 'gemini', model: 'gemini-3-pro', members: ['antigravity:ui', 'claude@claude-haiku-5-5:audit'] }],
   });
   assert.equal(t.name, 'lead');

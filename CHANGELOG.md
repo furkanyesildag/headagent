@@ -36,6 +36,8 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Fixed
 - Keys that arrive together (a held arrow key, fast typing, a busy terminal) were dropped by the app: they are now all handled, and the screen is painted once for them, so it keeps up. A paste stays one piece and its line breaks no longer submit it.
 - Home had no way back to a run the team was still working on: `c` now goes back to it (with "⚠ asks you" when an agent waits for an answer), and Watch opens it with its conversation and menu behind the dashboard. Opened again, a run keeps the turn going on in this window.
+- Claude's model list has Opus 5.6 and Sonnet 5.6 (Opus 5.5 and Sonnet 5.5 stay, marked older); the screen agent's Anthropic default is `claude-opus-5-6`, and Sonnet 5.6 gets the server-side fallback too.
+- `/models`: someone you add is named at once (claude-2) with the cursor on them, so `x` takes off the right person; it used to land on the member above. Someone taken off who never worked disappears from the dashboard; someone who did keeps their line, marked "left the team".
 - The dashboard's pick stays on the same row while sub-agents, tasks and messages come and go; a finished sub-agent hands it back to its agent.
 - On a narrower dashboard, the organization chart gives up the CLI's name before the model, so what each agent is doing keeps room to be read.
 - Text fields: ↑↓ move a line up or down in a long, wrapped text (the goal, a message), and Ctrl+Z / Ctrl+Y undo and redo.

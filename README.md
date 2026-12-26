@@ -128,11 +128,11 @@ This isn't a mock-up. Each of these was run end to end against the real CLIs: **
 
 | Scenario | Result |
 |---|---|
-| `headagent team` with lead **claude-fable-5-2**, members **claude-sonnet-5-5** (builder) and **claude-haiku-5-5** (tester, reviewer) | lead planned 3 tasks, members built + tested + documented, lead asked for 1 fix, then **approved** · 2 rounds · 2 min 37 s · $1.50 · 16/16 tests pass |
+| `headagent team` with lead **claude-fable-5-2**, members **claude-sonnet-5-6** (builder) and **claude-haiku-5-5** (tester, reviewer) | lead planned 3 tasks, members built + tested + documented, lead asked for 1 fix, then **approved** · 2 rounds · 2 min 37 s · $1.50 · 16/16 tests pass |
 | `headagent team --audit claude@claude-fable-5-2` (lead sonnet, builder haiku) | auditor approved, but flagged that nobody except the builder had run the tests, and that `wordCount(null)` returned 1 · $0.46. That led to the `check` mode. |
 | the next run, on that `null` finding, with `check` mode | the auditor ran `npm test` itself (28/28), confirmed the new tests would have failed before the fix, and approved · $0.34 |
 | **Mixed team:** lead **claude-fable-5-2**, builder and auditor on **OpenCode** with a free local model (`inkling/inkling-2-mini` on vLLM), tester **claude-haiku-5-5** | the local builder got stuck in a loop and said so in its report; the lead caught it in review, gave the implementation to the Haiku tester, which wrote it (9/9 tests pass); the OpenCode builder wrote the README; the OpenCode auditor ran the tests itself and approved · $1.29, of which $1.27 the lead, $0.01 Haiku, $0 the local model |
-| `headagent team --worktrees`, lead **claude-sonnet-5-5**, two **claude-haiku-5-5** writers | both writers started at once, each in its own git worktree (new helper + tests each); their changes merged back cleanly, then a third task wired them together · lead approved · 26/26 tests · $0.21 · no worktree left behind, nothing committed |
+| `headagent team --worktrees`, lead **claude-sonnet-5-6**, two **claude-haiku-5-5** writers | both writers started at once, each in its own git worktree (new helper + tests each); their changes merged back cleanly, then a third task wired them together · lead approved · 26/26 tests · $0.21 · no worktree left behind, nothing committed |
 | **Four vendors, one team:** lead **claude-fable-5-2**; library on **Antigravity** (`gemini-4-hydrogen-medium`), CLI on **Codex** (`gpt-6-luna`), docs on **OpenCode** (local model); `--worktrees`; auditor **Codex** | all three writers delivered in round 1 and their worktrees merged cleanly (56/56 tests). The Codex auditor then rejected the result: inside its sandbox the CLI's spawn tests fail with `EPERM`, because Codex's sandbox blocks the sockets Node uses for child-process pipes. The lead had called that environmental; the auditor didn't buy it. Since then, reviewers and auditors are told to report their own sandbox limits instead of counting them as defects · $1.78 |
 | An earlier four-vendor run | Antigravity returned empty answers: headless `agy` denies any command without an allow-rule, and its first step is usually `ls -la`. The lead noticed and gave the work to Codex; headagent now passes allow-rules and treats an empty answer as a failure · approved after one audit round · $2.26 |
 | Codex and Antigravity alone, `read` mode, asked to create a file | both answered the question and refused the write |
@@ -177,7 +177,7 @@ The Gemini CLI runner follows its official headless docs but hasn't been run for
 
 The runners for Copilot CLI, Grok Build, Qwen Code, Kiro, Cline and Goose follow each CLI's published headless docs. CI does not run them against the real CLIs, so if a flag changes, override it with a [custom runner](#custom-runners) and please open an issue. Grok Build, Kiro, Cline and Goose have no per-command allow-list in headless mode, so for them **write mode approves every tool** (the same as yolo). Use `--worktrees` to keep their changes in a separate checkout. Goose has no read-only headless mode, so it only gets write tasks, and the lead's read tasks go to another member.
 
-**OpenRouter, Ollama and other model providers.** Any provider an agent's CLI supports works as a team member. With OpenCode: `opencode@openrouter/anthropic/claude-sonnet-5-5` (set `OPENROUTER_API_KEY`), `opencode@ollama/qwen2.5-coder:14b` locally. Goose, Cline and Qwen Code have their own OpenRouter providers too; set them up in that CLI and pass the model with `@model`.
+**OpenRouter, Ollama and other model providers.** Any provider an agent's CLI supports works as a team member. With OpenCode: `opencode@openrouter/anthropic/claude-sonnet-5-6` (set `OPENROUTER_API_KEY`), `opencode@ollama/qwen2.5-coder:14b` locally. Goose, Cline and Qwen Code have their own OpenRouter providers too; set them up in that CLI and pass the model with `@model`.
 
 ## Teams: one lead, any models
 
@@ -186,7 +186,7 @@ The runners for Copilot CLI, Grok Build, Qwen Code, Kiro, Cline and Goose follow
 ```bash
 headagent team "Add rate limiting to the public API and a retry banner in the web app" \
   --lead claude@claude-fable-5-2 \
-  --members backend=codex@gpt-6-luna,frontend=antigravity@gemini-4-hydrogen-medium,review=claude@claude-sonnet-5-5:review
+  --members backend=codex@gpt-6-luna,frontend=antigravity@gemini-4-hydrogen-medium,review=claude@claude-sonnet-5-6:review
 ```
 
 Members are written as `[name=]agent[@model][:role]`. Roles like `review`, `audit`, `research` or `plan` make a member read-only. Models go straight to each CLI's own `--model` flag, so anything that CLI accepts works. Leave a model out to use the CLI's default.
@@ -222,7 +222,7 @@ Keep your org in `.headagent/headagent.json` and run it with `headagent team "<g
         "backend=codex@gpt-6-luna:API and database",
         { "name": "frontend", "agent": "antigravity", "model": "gemini-4-hydrogen-medium", "role": "leads the UI sub-team",
           "members": ["ui=opencode@ollama/qwen2.5-coder:14b", "a11y=claude@claude-haiku-5-5:accessibility audit"] },
-        "review=claude@claude-sonnet-5-5:security review"
+        "review=claude@claude-sonnet-5-6:security review"
       ]
     }
   }
@@ -271,7 +271,7 @@ The screen agent works like the rest of headagent: through the agent CLIs you ar
 
 - **Your sign-in looks at the screen.** Point it at `claude` or `codex` and every screenshot goes to the Claude Code or Codex you already use, on your own plan. Nothing to buy, no key to paste.
 - **Your agents use the screen themselves.** After `headagent setup`, Claude Code, Codex and the other agents get three MCP tools: `headagent_screen_look` (a screenshot, plus an app's buttons and fields), `headagent_screen_act` (clicks and keystrokes through the same safety gate) and `headagent_screen_task` (hand over a whole task). So in any chat you can say *“open localhost:3000 and check the dashboard shows 3 projects”* and it does.
-- **Want it faster?** Give it an API model instead (`anthropic:claude-opus-5-5`, `openai:gpt-5.5`, `gemini:gemini-3-pro`, `openrouter:…`), or keep everything on your machine with `ollama:` or `lmstudio:`.
+- **Want it faster?** Give it an API model instead (`anthropic:claude-opus-5-6`, `openai:gpt-5.5`, `gemini:gemini-3-pro`, `openrouter:…`), or keep everything on your machine with `ollama:` or `lmstudio:`.
 
 ```bash
 headagent setup                              # wire headagent into Claude Code, Codex, … (once; backs up their config first)
@@ -604,7 +604,7 @@ headagent isn't the only way to get agents working together. Here is how it rela
 
 **Will two agents edit the same files at once?** Not by default. `team` runs one writing task at a time (readers run in parallel), `relay` is sequential, and `fanout` defaults to read-only. Agents working side by side in their own terminals lease files with `headagent_claim_files`, and `headagent locks` shows who holds what.
 
-**Which models can I use?** Any model the agent's CLI accepts. headagent passes it through to `--model`. Examples: `claude@claude-fable-5-2`, `claude@claude-sonnet-5-5`, `codex@gpt-6-luna`, `antigravity@gemini-4-hydrogen-medium`, `opencode@ollama/qwen2.5-coder:14b`, `opencode@openrouter/anthropic/claude-sonnet-5-5`, `copilot@gpt-6-luna`, `qwen@qwen3-coder-plus`. `codex debug models`, `agy models` and `opencode models` list the current names, and the start screen (`headagent`) shows them for you.
+**Which models can I use?** Any model the agent's CLI accepts. headagent passes it through to `--model`. Examples: `claude@claude-fable-5-2`, `claude@claude-sonnet-5-6`, `codex@gpt-6-luna`, `antigravity@gemini-4-hydrogen-medium`, `opencode@ollama/qwen2.5-coder:14b`, `opencode@openrouter/anthropic/claude-sonnet-5-6`, `copilot@gpt-6-luna`, `qwen@qwen3-coder-plus`. `codex debug models`, `agy models` and `opencode models` list the current names, and the start screen (`headagent`) shows them for you.
 
 **How stable are the transcript formats and CLI flags?** Claude Code and Codex flags follow their official headless docs; Antigravity CLI details come from its CLI reference and community guides and are newer. The formats are undocumented and change. Parsers are tolerant, runners are overridable, and a broken format is a one-fixture PR. Please open an issue.
 

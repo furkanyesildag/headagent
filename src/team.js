@@ -5,7 +5,7 @@
 //   lead  claude@claude-fable-5-2
 //   ├─ backend  codex@gpt-5.5            (write)
 //   ├─ tests    gemini@gemini-3-pro      (write)
-//   └─ review   claude@claude-sonnet-5-5 (read)
+//   └─ review   claude@claude-sonnet-5-6 (read)
 //
 // Every assignment, status change and result goes through .headagent/bus/ (so `headagent top`,
 // `headagent log -f` and every agent's MCP tools see it), and the live org chart is kept in
@@ -590,7 +590,13 @@ async function teamTurn(root, { goal, team, rounds = 1, auditRounds = 1, timeout
         if (!r.nodes[name]) r.nodes[name] = n;
         else Object.assign(r.nodes[name], { agent: n.agent, model: n.model, models: n.models, label: n.label, depth: n.depth, parent: n.parent, last: n.last, prefix: n.prefix });
       }
-      // Someone taken off the team keeps their line (and cost) below the others.
+      // Someone taken off the team keeps their line (and cost) below the others if they did any
+      // work; someone who never did is gone.
+      const worked = (name) => (r.tasks || []).some((t) => t.assignee === name) || r.nodes[name]?.costUsd > 0 || r.nodes[name]?.tokens > 0;
+      for (const name of Object.keys(r.nodes)) {
+        if (fresh.nodes[name]) { delete r.nodes[name].left; continue; }
+        if (worked(name)) r.nodes[name].left = true; else delete r.nodes[name];
+      }
       r.order = [...fresh.order, ...(r.order || []).filter((name) => !fresh.nodes[name] && r.nodes[name])];
       r.team = lead;
       r.overrides = null; // the team itself carries the changes now

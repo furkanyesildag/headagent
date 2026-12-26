@@ -99,7 +99,7 @@ test('new team run form: m gives a member several models; the team carries them 
   assert.match(screen(), /Pick the models Claude Code may use/);
   // Claude Code's aliases come first (each always the newest of its family), then the full names.
   assert.match(screen(), /☑ opus\s+default\s+the newest Opus/);
-  assert.match(screen(), /☐ claude-opus-5-5/);
+  assert.match(screen(), /☐ claude-opus-5-6/);
   keys('\u001b[B', '\u001b[B', ' ');
   assert.match(screen(), /☑ sonnet\s+#2/);
   assert.match(screen(), /2 models: the lead routes each task/);
@@ -422,4 +422,22 @@ test('home: back to the run the team works on, and an agent\'s question answered
   assert.equal(state(root).runs.live1.asks[0].status, 'allowed');
   keys('\u001b');
   assert.match(screen(), /1 {2}Watch the team/, 'esc: the run\'s menu behind the conversation');
+});
+
+test('team screen: someone added is named at once and the cursor is on them, so x takes them off again', async () => {
+  const { updateRun, readState: state } = await import('../src/bus.js');
+  const { teamNodes } = await import('../src/team.js');
+  const { openConversation } = await import('../src/flow.js');
+  const { root, app, keys, type, screen } = setup();
+  const team = normalizeTeam({ lead: 'alpha', members: ['beta'] });
+  updateRun(root, 'r9', (r) => Object.assign(r, { kind: 'team', goal: 'g', status: 'approved', started: new Date().toISOString(), ended: new Date().toISOString(), team, ...teamNodes(team, {}), tasks: [] }));
+  openConversation(app, { runId: 'r9' });
+  type('/models'); keys('\r');
+  keys('\u001b[B', '\u001b[B', '\r'); // past beta, onto "+ Alpha"
+  const name = state(root).runs.r9.team.members.length === 1 ? (screen().match(/· (alpha\S*)/) || [])[1] : null;
+  assert.ok(name, 'the new member shows with its name');
+  keys('x');
+  assert.match(screen(), new RegExp(`${name} leaves the team`));
+  keys('\u001b');
+  assert.deepEqual(state(root).runs.r9.team.members.map((m) => m.name), ['beta']);
 });

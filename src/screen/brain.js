@@ -10,7 +10,7 @@
 //   fake:<replies.json>                                       scripted answers (tests)
 //
 // `vendor/model` works as well as `vendor:model`, which is how a team member names it
-// (screen@anthropic/claude-opus-5-5). Plain fetch: no SDKs, no dependencies.
+// (screen@anthropic/claude-opus-5-6). Plain fetch: no SDKs, no dependencies.
 
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -20,7 +20,7 @@ export const VENDORS = ['anthropic', 'openai', 'gemini', 'openrouter', 'ollama',
 const ALIAS = { google: 'gemini', 'claude-code': 'claude', local: 'ollama' };
 
 const DEFAULT_MODEL = {
-  anthropic: 'claude-opus-5-5',
+  anthropic: 'claude-opus-5-6',
   openai: 'gpt-5.5',
   gemini: 'gemini-3-pro',
 };
@@ -39,13 +39,13 @@ const KEY = {
   'openai-compatible': (env) => env.HEADAGENT_SCREEN_API_KEY,
 };
 
-/** "anthropic:claude-opus-5-5" / "openrouter/anthropic/claude-haiku-5-5" / "claude" → { vendor, model }. */
+/** "anthropic:claude-opus-5-6" / "openrouter/anthropic/claude-haiku-5-5" / "claude" → { vendor, model }. */
 export function parseBrain(spec) {
   const s = String(spec || '').trim();
   if (!s) return null;
   const m = s.match(/^([a-z][a-z-]*)(?:[:/](.+))?$/i);
   const vendor = m && (ALIAS[m[1].toLowerCase()] || m[1].toLowerCase());
-  if (!vendor || !VENDORS.includes(vendor)) throw new Error(`Unknown screen model "${s}". Use vendor:model with a vendor of ${VENDORS.filter((v) => v !== 'fake').join(', ')} (e.g. anthropic:claude-opus-5-5, ollama:qwen2.5vl, or claude to use your Claude Code sign-in).`);
+  if (!vendor || !VENDORS.includes(vendor)) throw new Error(`Unknown screen model "${s}". Use vendor:model with a vendor of ${VENDORS.filter((v) => v !== 'fake').join(', ')} (e.g. anthropic:claude-opus-5-6, ollama:qwen2.5vl, or claude to use your Claude Code sign-in).`);
   const model = m[2]?.trim() || DEFAULT_MODEL[vendor] || null;
   if (!model && !['claude', 'codex', 'fake'].includes(vendor)) throw new Error(`Say which ${vendor} model to use, e.g. ${vendor}:<model>.`);
   return { vendor, model };
@@ -63,7 +63,7 @@ export function defaultBrain({ env = process.env, config = null, manifest = null
   if (env.ANTHROPIC_API_KEY || env.ANTHROPIC_AUTH_TOKEN) return parseBrain('anthropic');
   if (env.OPENAI_API_KEY) return parseBrain('openai');
   if (env.GEMINI_API_KEY || env.GOOGLE_API_KEY) return parseBrain('gemini');
-  if (env.OPENROUTER_API_KEY) return parseBrain('openrouter:anthropic/claude-opus-5-5');
+  if (env.OPENROUTER_API_KEY) return parseBrain('openrouter:anthropic/claude-opus-5-6');
   if (has('claude')) return parseBrain('claude');
   if (has('codex')) return parseBrain('codex');
   return null;
@@ -143,7 +143,7 @@ export function buildRequest(b, { system, text, png, env = process.env, stream =
     };
     if (stream) body.stream = true;
     // Claude 5 models can decline a request; with the server-side fallback the API retries on another model.
-    if (/^claude-(opus-5|sonnet-5-5|fable-5)/.test(b.model)) {
+    if (/^claude-(opus-5|sonnet-5-([5-9]|[1-9][0-9])|fable-5)/.test(b.model)) {
       headers['anthropic-beta'] = 'server-side-fallback-2026-07-01';
       body.fallbacks = 'default';
     }

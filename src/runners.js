@@ -494,7 +494,7 @@ export const RUNNERS = {
     writeApprovesAll: true,
   },
   // headagent's own screen agent: it looks at the screen and uses the mouse and keyboard (see src/screen/).
-  // The member's model names the vision model: screen@anthropic/claude-opus-5-5, screen@ollama/qwen2.5vl, screen@claude.
+  // The member's model names the vision model: screen@anthropic/claude-opus-5-6, screen@ollama/qwen2.5vl, screen@claude.
   // read = look only; check / write = click and type; yolo = also what would otherwise wait for a human.
   // Real input only when the human turned it on (headagent screen live on); otherwise it reports a dry run.
   // optIn: never picked automatically for a team or a relay; name it as a member.

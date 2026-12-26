@@ -31,6 +31,7 @@ const themeFor = (color) => theme(color === false ? false : color === 'truecolor
 
 function statusCell(n, T, now, frame) {
   const since = n.since ? fmtDuration(now - Date.parse(n.since)) : '';
+  if (n.left) return T.faint('– left the team');
   switch (n.status) {
     case 'planning': return T.magenta(`◆ planning ${since}`);
     case 'reviewing': return T.magenta(`◆ reviewing ${since}`);
@@ -1001,7 +1002,7 @@ export function demoRun({ start = Date.now() } = {}) {
     frontend: N('frontend', 'antigravity', 'gemini-4-hydrogen-medium', 'Antigravity · gemini-4-hydrogen-medium', 1, 'lead', false, '', 'leads the UI sub-team'),
     ui: N('ui', 'opencode', 'ollama/qwen2.5-coder:14b', 'OpenCode · ollama/qwen2.5-coder:14b', 2, 'frontend', false, '│  ', 'components (local model)'),
     a11y: N('a11y', 'claude', 'claude-haiku-5-5', 'Claude Code · claude-haiku-5-5', 2, 'frontend', true, '│  ', 'accessibility audit', 'read'),
-    review: N('review', 'claude', 'claude-sonnet-5-5', 'Claude Code · claude-sonnet-5-5', 1, 'lead', true, '', 'security review', 'read'),
+    review: N('review', 'claude', 'claude-sonnet-5-6', 'Claude Code · claude-sonnet-5-6', 1, 'lead', true, '', 'security review', 'read'),
   };
   const goal = 'Add rate limiting to the public API and show a friendly retry banner in the web app';
   const iso = (s) => new Date(start + s * 1000).toISOString();

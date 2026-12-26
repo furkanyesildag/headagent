@@ -174,7 +174,7 @@ export const TOOLS = [
       type: 'object',
       properties: {
         agent: AGENT_ENUM,
-        model: str('Optional model for that agent, e.g. claude-sonnet-5-5, gpt-5.5, gemini-3-pro. Default: the CLI\'s own default.'),
+        model: str('Optional model for that agent, e.g. claude-sonnet-5-6, gpt-5.5, gemini-3-pro. Default: the CLI\'s own default.'),
         task: str('Self-contained task description, with acceptance criteria.'),
         mode: MODE,
         timeout_seconds: { type: 'number', description: 'Default 900.' },
@@ -199,7 +199,7 @@ export const TOOLS = [
       properties: {
         goal: str('What the team should achieve, with acceptance criteria.'),
         lead: str('Lead as agent[@model], e.g. "claude@claude-fable-5-2". Omit to use the team in .headagent/headagent.json or the installed CLIs.'),
-        members: strs('Members as [name=]agent[@model[+model…]][:role], e.g. ["backend=codex@gpt-5.5", "gemini@gemini-3-pro:tests", "claude@claude-sonnet-5-5:review"]. Several models joined with + (e.g. "opencode@ollama/qwen3:14b+opencode/glm-5-free") let the lead pick one per task.'),
+        members: strs('Members as [name=]agent[@model[+model…]][:role], e.g. ["backend=codex@gpt-5.5", "gemini@gemini-3-pro:tests", "claude@claude-sonnet-5-6:review"]. Several models joined with + (e.g. "opencode@ollama/qwen3:14b+opencode/glm-5-free") let the lead pick one per task.'),
         team: str('Name of a team defined under "teams" in .headagent/headagent.json.'),
         audit: str('Optional independent auditor as agent[@model] (or "auto": a different vendor than the lead). It reviews the lead\'s signed-off result; if it finds problems, the lead gets them back for another round.'),
         rounds: { type: 'number', description: 'Extra follow-up rounds the lead may order after its review (default 1).' },
@@ -279,7 +279,7 @@ export const TOOLS = [
       properties: {
         task: str('What to do and what to verify, with the URL or app to open.'),
         mode: str('read: look only · check (default) / write: click and type · yolo: also steps that would otherwise wait for the user (needs HEADAGENT_ALLOW_YOLO=1).', { enum: ['read', 'check', 'write', 'yolo'] }),
-        model: str('Vision model, e.g. anthropic:claude-opus-5-5, openai:gpt-5.5, ollama:qwen2.5vl, claude (your Claude Code sign-in). Default: the configured one.'),
+        model: str('Vision model, e.g. anthropic:claude-opus-5-6, openai:gpt-5.5, ollama:qwen2.5vl, claude (your Claude Code sign-in). Default: the configured one.'),
         target_app: str('Optional: work inside this app only (it sees only its windows and can use its accessibility elements), e.g. "firefox".'),
         input: str('drive (default): the real mouse and keyboard · background: through the app\'s accessibility tree, without the user\'s mouse (needs target_app).', { enum: ['drive', 'background'] }),
         max_steps: { type: 'number', description: 'Default 20.' },
