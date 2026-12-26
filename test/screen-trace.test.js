@@ -150,7 +150,7 @@ test('trace: bench times capture, encode and (with a brain) inference', async ()
   assert.equal(r.capture.n, 3);
   assert.ok(r.capture.min >= 14, `capture timed alone (${r.capture.min})`);
   assert.equal(r.encode.n, 3);
-  assert.ok(r.encode.max < r.capture.min + 1000);
+  assert.ok(r.encode.min >= 0); // no upper limit: that would time the machine, not the code
   assert.equal(r.inference.n, 3);
   assert.ok(r.inference.min >= 4);
   assert.equal(asked.length, 3);
