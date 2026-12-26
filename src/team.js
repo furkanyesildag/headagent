@@ -20,6 +20,7 @@ import { claimTask, completeTask, createTask, inbox, logOffset, readLogFrom, rea
 import { manifestOf, verdictOf } from './orchestrate.js';
 import { HARD_TIMEOUT_MS, IDLE_TIMEOUT_MS, MODES, RUNNERS, SHELL_HINT, delegatePrompt, getRunner, installedAgents, runSteerable, steerMarker, stoppedAtRefusal } from './runners.js';
 import { readText, slugify, truncate, writeText } from './util/fs.js';
+import { isBuildFailure, removeGateBuild, xcodeGate } from './xcode.js';
 import { applyPatch, createWorktree, diffStat, rebaseSnapshot, diffSince, isGitRepo, removeWorktree, snapshotCommit, worktreePatch } from './worktree.js';
 import { parseAgentSpec } from './spec.js';
 import { claudePluginSkills, skillsIndex } from './skills.js';
@@ -203,6 +204,12 @@ export function projectMemory(root) {
 
 const memoryBlock = (memory) => (memory ? `<project-memory>\nFacts learned about this repository in earlier work (from .headagent/memory.md):\n${memory}\n</project-memory>` : '');
 
+/** Everyone who does the work runs on one CLI: splitting then buys no other skill, only parallel time. */
+export const oneCli = (lead) => {
+  const workers = lead.members.filter((m) => m.agent !== 'screen');
+  return workers.length > 0 && !workers.some((m) => m.members?.length) && new Set(workers.map((m) => m.agent)).size === 1;
+};
+
 export function planPrompt({ goal, lead, manifest, iso, skills = '', memory = '' }) {
   const multi = lead.members.some((m) => m.models?.length > 1);
   return [
@@ -217,14 +224,18 @@ export function planPrompt({ goal, lead, manifest, iso, skills = '', memory = ''
     'Study the repository (read-only — do not modify files) and split the goal into tasks for your team.',
     SHELL_HINT,
     'If the goal comes with a <brief> agreed with the human, it is binding: every acceptance criterion in it must be met.',
-    '- Assign each task to the best-suited member by name. Play to their strengths and models; spread the work.',
-    '- Every task must be self-contained: a member sees only its own prompt, the results of the tasks it depends on, and the repo.',
+    ...(oneCli(lead) ? [
+      '- Split as little as you can. Your members all run on the same CLI, so another member adds no other skill, and every split loses context and consistency. Give one member a whole coherent piece from start to finish: a feature with its interface, logic and tests; all the screens that must feel designed by one hand. Never cut one piece into layers or screens for different members.',
+      '- Add a task or a second member only for work that is truly independent and big enough to be worth running side by side. One task is a perfectly good plan; more than three needs a reason, which you give in the rationale.',
+      '- Give the piece that decides the quality (design, architecture, the core flow) to the member with the strongest model.',
+    ] : ['- Assign each task to the best-suited member by name. Play to their strengths and models; spread the work.']),
+    '- Every task must be self-contained: a member sees its own prompt, the results of the tasks it depends on, its own earlier work in this conversation, and the repo. Give work that builds on a task to the member who did that task.',
     iso
       ? '- Use dependsOn for ordering. Independent tasks run in parallel, writers too: each writer works in its own git worktree and its changes are merged back when it finishes. Give parallel write tasks different files; if one task needs another\'s changes, make it depend on it.'
       : '- Use dependsOn for ordering. Independent tasks run in parallel; tasks that edit files run one at a time.',
     '- A member works on one of its tasks at a time, unless its line says it takes several at once: then give it as many independent tasks as it can take, and they run side by side.',
     '- mode is "read" for research/review/verification (the member may run tests but not edit files) and "write" for changes. Read-only members only get read tasks.',
-    '- Prefer 2–6 tasks. Do not add a final review task — you review everything at the end yourself.',
+    `- ${oneCli(lead) ? '' : 'Prefer 2–6 tasks. '}Do not add a final review task — you review everything at the end yourself.`,
     QUALITY.plan,
     timePolicy(),
     ...(lead.members.some((m) => m.agent === 'screen') ? ['- The screen agent works on this machine\'s one screen, one task at a time, after the code it checks is written (dependsOn). Its prompt must say what to open (a URL, an app), how to start it if it is not running, what to do and what to verify; it reports what it saw.'] : []),
@@ -322,15 +333,18 @@ function breakCycles(tasks) {
   tasks.forEach((t) => { if (!state[t.key]) visit(t); });
 }
 
-function memberPrompt({ task, node, lead, depResults, messages, isolated, skills, memory }) {
+function memberPrompt({ task, node, lead, depResults, messages, isolated, skills, memory, resumed = false, earlier = '', buildGate = false }) {
   const team = lead.members.filter((m) => m.name !== node.name).map((m) => `${m.name} (${m.agent}${m.model ? ` · ${m.model}` : ''})`).join(', ');
   const context = [
+    resumed && 'This is your next task in the same run: you continue the session of your earlier work, so build on what you know and decided there. Teammates may have changed files since; read a file again before you edit it.',
+    earlier && `Your own earlier tasks in this run (you did these; stay consistent with them):\n\n${earlier}`,
     depResults && `Results from the tasks yours depends on:\n\n${depResults}`,
     messages && `Messages for you on the team bus:\n\n${messages}`,
     `Team: lead ${lead.name} (${lead.agent}${lead.model ? ` · ${lead.model}` : ''}); teammates: ${team || 'none'}.`,
     QUALITY.member,
     skills && `Skills you can use. Follow the ones your task names in full, and any other that fits:\n${skills}`,
     memoryBlock(memory),
+    buildGate && 'When you finish, headagent builds the Xcode project where you worked. The task only counts as done if it builds, so leave it building.',
     isolated && 'You work in your own git worktree (a private copy of the repository as it is now). Edit files and run tests there as usual. Do not commit, branch or push: when you finish, headagent merges your changes into the main working tree.',
     'If the headagent MCP tools are available to you: use headagent_claim_files before editing files (another member may be working in parallel), headagent_send to tell a teammate something they need, and headagent_inbox to read replies.',
   ].filter(Boolean).join('\n\n');
@@ -369,7 +383,7 @@ function reviewPrompt({ goal, lead, tasks, round, rounds, manifest, memory = '' 
     '<remember>\nDurable facts about this repository that any future work needs, one per line: how to run the tests, a convention, a pitfall. Not about this change, and nothing already in the project memory. Usually none: then write none.\n</remember>',
     ...(memory ? [memoryBlock(memory)] : []),
     round <= rounds
-      ? `If CHANGES, end (after the notes) with one JSON block of follow-up tasks for your team in the same format as before:\n${PLAN_FORMAT}\n${timePolicy()}`
+      ? `If CHANGES, end (after the notes) with one JSON block of follow-up tasks for your team in the same format as before. Give each one to the member who did that part (it remembers the work), and keep what belongs together in one task:\n${PLAN_FORMAT}\n${timePolicy()}`
       : 'This was the last round: if anything is still wrong, list it clearly for the human instead.',
   ].join('\n');
 }
@@ -595,7 +609,8 @@ async function teamTurn(root, { goal, team, rounds = 1, auditRounds = 1, timeout
       if (r.shipped) { r.shippedBefore = [...(r.shippedBefore || []), r.shipped]; r.shipped = null; }
       Object.assign(r, { status: 'planning', ended: null, round: 1, rounds: rounds + 1, baseSnapshot, endSnapshot: null, owner: ownerNow(), leadInbox: null });
       if (Number(budget) > 0) r.budgetUsd = Number(budget); // a follow-up may raise the cap
-      if (gates) r.gates = gateList(gates);
+      if (gates) { r.gates = gateList(gates); r.autoGates = false; }
+      else if (r.autoGates === undefined) r.autoGates = !r.gates?.length && manifest.gates === undefined; // a run from before automatic gates
       if (access) r.access = normAccess(access);
       r.approvePlan = Boolean(approvePlan);
       r.planApproval = null;
@@ -622,7 +637,7 @@ async function teamTurn(root, { goal, team, rounds = 1, auditRounds = 1, timeout
     });
   } else updateRun(root, runId, (r) => {
     Object.assign(r, {
-      kind: 'team', goal, status: 'planning', started: nowIso(), ended: null, round: 1, rounds: rounds + 1, costUsd: 0, from, budgetUsd: Number(budget) > 0 ? Number(budget) : null, gates: gateList(gates ?? manifest.gates), approvePlan: Boolean(approvePlan), planApproval: null, access: access ? normAccess(access) : 'safe', // nobody may be watching unless the caller says so
+      kind: 'team', goal, status: 'planning', started: nowIso(), ended: null, round: 1, rounds: rounds + 1, costUsd: 0, from, budgetUsd: Number(budget) > 0 ? Number(budget) : null, gates: gateList(gates ?? manifest.gates), autoGates: gates == null && manifest.gates === undefined, approvePlan: Boolean(approvePlan), planApproval: null, access: access ? normAccess(access) : 'safe', // nobody may be watching unless the caller says so
       ...teamNodes(lead, manifest),
       audit: lead.auditor ? { status: 'pending', round: 0 } : null,
       tasks: [],
@@ -998,9 +1013,37 @@ export function runGate(cmd, cwd, { timeoutMs = Number(process.env.HEADAGENT_GAT
 async function runGates(gates, cwd) {
   for (const cmd of gates) {
     const r = await runGate(cmd, cwd);
-    if (!r.ok) return { ok: false, cmd, code: r.code, output: truncate(r.output.split('\n').slice(-40).join('\n'), 3000) };
+    if (!r.ok) return { ok: false, cmd, code: r.code, output: gateOutput(r.output) };
   }
   return { ok: true };
+}
+
+/** What a member needs of a failed gate: the compiler's error lines (they may be far up), then the end. */
+export function gateOutput(text) {
+  const lines = text.split('\n').map((l) => (l.length > 400 ? `${l.slice(0, 397)}…` : l)); // compiler command lines run to pages
+  const errors = [...new Set(lines.filter((l) => /\berror:/.test(l)))].slice(0, 20);
+  return truncate([...errors, ...(errors.length ? ['', 'End of the output:'] : []), ...lines.slice(-40)].join('\n'), 4000);
+}
+
+/**
+ * The session a member's next task continues, so it remembers its earlier work in this run. Only
+ * from the same folder (CLIs keep sessions per folder, so not from or in a worktree) and the same
+ * CLI, and never for a member that takes tasks side by side (two tasks cannot share a session).
+ */
+function memberSession(root, runId, node, manifest, isolated) {
+  if (isolated || (node.parallel || 1) > 1 || process.env.HEADAGENT_MEMBER_SESSIONS === '0') return undefined;
+  const w = readState(root).runs?.[runId]?.nodes?.[node.name]?.work;
+  if (!w?.session || w.agent !== node.agent || w.cwd !== root) return undefined;
+  try { return getRunner(node.agent, manifest).resumable ? w.session : undefined; } catch { return undefined; }
+}
+
+/** A failure that comes from the session, not the task: it would fail every task that continues it. */
+const deadSession = (r) => /start a new session|prompt is too long|context (?:window|length)/i.test(`${r.error || ''}\n${String(r.output || '').slice(0, 600)}`);
+
+/** A member's finished tasks in this run, for one that cannot continue its session. */
+function earlierWork(root, runId, node, busId) {
+  return (readState(root).runs?.[runId]?.tasks || []).filter((x) => x.assignee === node.name && x.id !== busId && x.status === 'done' && x.result)
+    .slice(-4).map((x) => `### ${x.id} ${x.title}\n${truncate(x.result, 1500)}`).join('\n\n');
 }
 
 function setNode(root, runId, name, patch, usage) {
@@ -1312,10 +1355,22 @@ async function runTask(root, { t, byKey, lead, timeoutMs, manifest, runId, emit,
     sync?.();
     // Steering: a 'steer' message for this member stops its CLI and resumes the same session with it
     // (same log, same worktree, usage adds up); t.steers records each one for the dashboard.
-    const r = await steerableRun(root, { runId, node, sink, emit, task: t, sync }, memberPrompt({ task: t, node: { ...node, model }, lead, depResults, messages: msgs, isolated: Boolean(wt), skills: skillsIndex(root, node.agent), memory: projectMemory(root) }), {
-      // A read task may still run the tests to verify (check mode), but never edits.
-      cwd: wt ? wt.path : root, busRoot: root, mode: t.mode === 'read' ? 'check' : t.mode, timeoutMs, manifest, from: lead.name, model, effort: live.effort, name: node.name,
-    });
+    const where = wt ? wt.path : root;
+    const rec = readState(root).runs?.[runId] || {};
+    const auto = t.mode === 'write' && Boolean(rec.autoGates) && !rec.gates?.length;
+    const buildGate = auto && Boolean(await xcodeGate(where).catch(() => null));
+    const promptFor = (resumed) => memberPrompt({ task: t, node: { ...node, model }, lead, depResults, messages: msgs, isolated: Boolean(wt), skills: skillsIndex(root, node.agent), memory: projectMemory(root), buildGate, resumed, earlier: resumed ? '' : earlierWork(root, runId, node, t.busId) });
+    // A read task may still run the tests to verify (check mode), but never edits.
+    const opts = { cwd: where, busRoot: root, mode: t.mode === 'read' ? 'check' : t.mode, timeoutMs, manifest, from: lead.name, model, effort: live.effort, name: node.name };
+    const prior = memberSession(root, runId, node, manifest, Boolean(wt));
+    let r = await steerableRun(root, { runId, node, sink, emit, task: t, sync }, promptFor(Boolean(prior)), { ...opts, resume: prior });
+    // Its session is gone (expired, another machine) so it never started, or the session itself
+    // cannot go on (full, or the model asks for a new one): start fresh. A task that did work and
+    // then failed for another reason is not run twice.
+    const neverStarted = !r.usage?.outputTokens && (r.durationMs || 0) < 60_000;
+    if (prior && !r.ok && !r.stopped && !r.requeued && (neverStarted || deadSession(r))) {
+      r = await steerableRun(root, { runId, node, sink, emit, task: t, sync }, promptFor(false), opts);
+    }
     if (r.requeued) {
       // The human asked for a revision: drop the worktree, release the files and put the task back.
       if (wt) { try { removeWorktree(root, wt); } catch { /* ignore */ } }
@@ -1331,13 +1386,20 @@ async function runTask(root, { t, byKey, lead, timeoutMs, manifest, runId, emit,
       error = `stopped at a refused command: ${refused}. Give the run more access (Conversation → /models → What agents may do), then continue.`;
       send(root, { from: 'headagent', to: lead.name, kind: 'message', text: `${t.busId} is blocked: ${node.name} was refused ${refused} and stopped. The human can give the run more access with /models.`, data: { run: runId, task: t.busId, blocked: true } });
     }
-    if (r.session) t.session = r.session; // so you can talk to it about this task afterwards
+    if (r.session) t.session = r.session; // for its next task, and so you can talk to it about this task afterwards
     // Quality gates: a write task is done only when the gate commands pass where it worked. On a
     // failure the member gets the output and fixes it (in its session where the CLI can resume).
-    const gates = t.mode === 'write' ? readState(root).runs?.[runId]?.gates || [] : [];
-    const where = wt ? wt.path : root;
+    let gates = t.mode === 'write' ? rec.gates || [] : [];
+    if (ok && auto) { const cmd = await xcodeGate(where).catch(() => null); gates = cmd ? [cmd] : []; }
     for (let attempt = 0; ok && gates.length; attempt++) {
       const g = await runGates(gates, where);
+      if (!g.ok && auto && !isBuildFailure(g)) {
+        // Not the code: this machine could not build at all. Say so, and let the work stand.
+        t.gate = { ok: null, cmd: g.cmd, attempts: attempt + 1 };
+        output = `${output || ''}\n\n[headagent] The Xcode build check could not run here (exit ${g.code ?? 'none'}), so this work is NOT proven to build:\n${truncate(g.output, 800)}`;
+        send(root, { from: 'headagent', to: '*', kind: 'status', text: `${t.busId}: the Xcode build check could not run on this machine (exit ${g.code ?? 'none'}): ${truncate(g.output, 300)}`, data: { run: runId, task: t.busId, gate: 'skip' } });
+        break;
+      }
       t.gate = g.ok ? { ok: true, attempts: attempt + 1 } : { ok: false, cmd: g.cmd, attempts: attempt + 1 };
       if (g.ok) {
         send(root, { from: 'headagent', to: '*', kind: 'status', text: `${t.busId} passed its gates (${gates.join(', ')}).`, data: { run: runId, task: t.busId, gate: 'pass' } });
@@ -1355,7 +1417,7 @@ async function runTask(root, { t, byKey, lead, timeoutMs, manifest, runId, emit,
       const runner = (() => { try { return getRunner(node.agent, manifest); } catch { return null; } })();
       const resume = runner?.resumable && t.session ? t.session : undefined;
       const fix = `${failure}\n\nFix the cause (not the gate), make sure \`${g.cmd}\` passes, then report again as before.`;
-      const again = await steerableRun(root, { runId, node, sink, emit, task: t, sync }, resume ? fix : `${memberPrompt({ task: t, node: { ...node, model }, lead, depResults, messages: msgs, isolated: Boolean(wt), skills: skillsIndex(root, node.agent), memory: projectMemory(root) })}\n\n${fix}`, {
+      const again = await steerableRun(root, { runId, node, sink, emit, task: t, sync }, resume ? fix : `${promptFor(false)}\n\n${fix}`, {
         cwd: where, busRoot: root, mode: t.mode, timeoutMs, manifest, from: lead.name, model, effort: live.effort, name: node.name, resume,
       });
       if (again.session) t.session = again.session;
@@ -1371,6 +1433,7 @@ async function runTask(root, { t, byKey, lead, timeoutMs, manifest, runId, emit,
       } catch { /* the diff is a nicety */ }
     }
     if (wt) {
+      if (auto) removeGateBuild(wt.path);
       const merged = mergeWorktree(root, wt, { ok, runId, t });
       if (merged.note) output = `${output || ''}\n\n[headagent] ${merged.note}`;
       if (!merged.ok) { ok = false; error = merged.note; }
@@ -1384,7 +1447,7 @@ async function runTask(root, { t, byKey, lead, timeoutMs, manifest, runId, emit,
   sync?.();
   try { releaseFiles(root, node.name); } catch { /* ignore */ }
   try { completeTask(root, node.name, t.busId, { result: t.result, failed: !ok }); } catch { /* ignore */ }
-  setNode(root, runId, node.name, { status: ok ? 'done' : 'failed', task: `${t.busId} ${t.title}`, ...(t.session ? { session: t.session } : {}) }, node.members.length ? null : (usage || { costUsd: 0 }));
+  setNode(root, runId, node.name, { status: ok ? 'done' : 'failed', task: `${t.busId} ${t.title}`, ...(t.session ? { session: t.session, work: ok && !t.isolated ? { session: t.session, agent: node.agent, cwd: root } : null } : {}) }, node.members.length ? null : (usage || { costUsd: 0 }));
   emit({ type: 'task', phase: 'end', task: t, member: node.name });
   return t;
 }

@@ -37,6 +37,8 @@ function out(result, extra = {}) {
 if (prompt.includes('PLEASE_FAIL')) { process.stderr.write('boom\n'); process.exit(3); }
 // A session that no longer exists (expired, another machine): the CLI refuses to resume it.
 if (resumed.startsWith('gone-')) { process.stderr.write(`No conversation found with session ID: ${resumed}\n`); process.exit(1); }
+// A session the model will not go on with: it answers, but only to ask for a new one.
+if (resumed.startsWith('dead-')) { process.stdout.write(`${JSON.stringify({ type: 'result', result: 'API Error: cannot help with this. Start a new session to continue.', is_error: true, usage: { input_tokens: 9, output_tokens: 9 } })}\n`); process.exit(1); }
 if (state && prompt.includes('<conversation-so-far>')) appendFileSync(join(state, 'saw-digest.log'), `${process.env.HEADAGENT_AGENT}|${(prompt.match(/Follow-up 1 from [^:]+: ([^\n]+)/) || [])[1] || '-'}\n`);
 if (state && /Your recap of the conversation/.test(prompt)) appendFileSync(join(state, 'saw-recap.log'), `${process.env.HEADAGENT_AGENT}|${(prompt.match(/Your recap of the conversation[^\n]*\n([^\n]+)/) || [])[1]}\n`);
 if (state && prompt.includes('<project-memory>')) appendFileSync(join(state, 'saw-memory.log'), `${process.env.HEADAGENT_AGENT}|${(prompt.match(/<project-memory>\n[^\n]*\n([\s\S]*?)\n<\/project-memory>/) || [])[1]?.split('\n').join(' ; ')}\n`);
