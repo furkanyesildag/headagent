@@ -13,7 +13,7 @@
 import { execFileSync } from 'node:child_process';
 import { cpSync, existsSync, mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { basename, join, resolve } from 'node:path';
+import { basename, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseFrontmatter } from './util/frontmatter.js';
 import { readText, writeText } from './util/fs.js';
@@ -267,9 +267,9 @@ export function skillsIndex(root, agent, env = process.env) {
   const short = (d) => (d.length > 220 ? `${d.slice(0, 217).trimEnd()}…` : d);
   const pathOf = (s) => {
     if (s.where === 'project') return skillPath(s.name, s.for, agent);
-    const p = join(s.dir, 'SKILL.md');
-    const r = resolve(p);
-    return r.startsWith(resolve(root) + '/') ? r.slice(resolve(root).length + 1) : r.startsWith(home) ? `~${r.slice(home.length)}` : r;
+    const p = resolve(s.dir, 'SKILL.md');
+    const under = (base) => (p.startsWith(resolve(base) + sep) ? p.slice(resolve(base).length + 1).split(sep).join('/') : null);
+    return under(root) ?? (under(home) ? `~/${under(home)}` : p);
   };
   // Claude Code lists every skill with its description itself: the names are enough.
   if (agent === 'claude') return `Your Skill tool has them all (call it with the name): ${list.map((s) => `\`${s.native.includes('claude') ? s.name : `${SKILL_PLUGIN}:${s.name}`}\``).join(', ')}.`;
