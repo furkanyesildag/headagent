@@ -37,7 +37,7 @@ test('editText: typing, cursor moves, delete, paste with newlines, submit and ca
   for (const c of 'helo') f = editText(f, c).f;
   f = editText(f, '\u001b[D').f;
   f = editText(f, 'l').f;
-  assert.deepEqual(f, { value: 'hello', cursor: 4 });
+  assert.deepEqual({ value: f.value, cursor: f.cursor }, { value: 'hello', cursor: 4 });
   f = editText(f, '\u001b[F').f;
   f = editText(f, ' wor\nld').f;
   assert.equal(f.value, 'hello wor ld', 'a pasted newline becomes a space and does not submit');
@@ -97,18 +97,20 @@ test('new team run form: m gives a member several models; the team carries them 
   await until(() => !/models…/.test(screen()));
   keys('m');
   assert.match(screen(), /Pick the models Claude Code may use/);
-  assert.match(screen(), /☑ claude-fable-5-2\s+default/);
+  // Claude Code's aliases come first (each always the newest of its family), then the full names.
+  assert.match(screen(), /☑ opus\s+default\s+the newest Opus/);
+  assert.match(screen(), /☐ claude-opus-5-5/);
   keys('\u001b[B', '\u001b[B', ' ');
-  assert.match(screen(), /☑ claude-haiku-5-5\s+#2/);
+  assert.match(screen(), /☑ sonnet\s+#2/);
   assert.match(screen(), /2 models: the lead routes each task/);
-  keys('d'); // haiku becomes the default
-  assert.match(screen(), /☑ claude-haiku-5-5\s+default/);
+  keys('d'); // sonnet becomes the default
+  assert.match(screen(), /☑ sonnet\s+default/);
   keys('\r');
-  assert.match(screen(), /claude-haiku-5-5 \+1/);
+  assert.match(screen(), /sonnet \+1/);
   keys('6');
-  assert.match(screen(), /claude: claude-haiku-5-5 \(default\) · claude-fable-5-2/, "the review shows both");
+  assert.match(screen(), /claude: sonnet \(default\) · opus/, "the review shows both");
   keys('s');
-  assert.deepEqual(loadConfig().models.claude, ['claude-haiku-5-5', 'claude-fable-5-2']);
+  assert.deepEqual(loadConfig().models.claude, ['sonnet', 'opus']);
 });
 
 test('interview: the lead\'s questions as cards, answers by arrow and enter, then the brief', async () => {
@@ -310,4 +312,94 @@ test('the conversation keeps going when you leave it: the lead\'s answer survive
   await until(() => /alpha replies to: FAKE_SLOW 1500 Why greet\?/.test(screen()), 10000);
   keys('\u0003');
   assert.equal(app.done, true, 'nothing works any more: quits at once');
+});
+
+test('editText: ctrl+z undoes a word at a time, ctrl+y redoes; ↑↓ move a line in wrapped text', () => {
+  let f = { value: '', cursor: 0 };
+  for (const c of 'hello world') f = editText(f, c).f;
+  f = editText(f, '\u001a').f;
+  assert.equal(f.value, 'hello ', 'the last word goes in one step');
+  f = editText(f, '\u001a').f;
+  assert.equal(f.value, 'hello');
+  f = editText(f, '\u0019').f;
+  assert.equal(f.value, 'hello ');
+  f = editText(f, '\u0015').f;
+  assert.equal(f.value, '');
+  f = editText(f, '\u001a').f;
+  assert.equal(f.value, 'hello ', 'ctrl+u can be undone too');
+  let g = { value: 'abcdefghijklmnopqrstuvwxy', cursor: 25 };
+  g = editText(g, '\u001b[A', { width: 10 }).f;
+  assert.equal(g.cursor, 15);
+  g = editText(g, '\u001b[A', { width: 10 }).f;
+  g = editText(g, '\u001b[A', { width: 10 }).f;
+  assert.equal(g.cursor, 0, 'up from the first line goes to the start');
+  g = editText(g, '\u001b[B', { width: 10 }).f;
+  assert.equal(g.cursor, 10);
+  assert.equal(editText({ value: 'ab', cursor: 1 }, '\u001b[A').f.cursor, 1, 'without a width ↑ does nothing');
+});
+
+test('app: keys that arrive together are all handled; a paste with a line break does not submit', () => {
+  const { app, keys, screen } = setup();
+  app.push(newRunScreen(app));
+  app.onKey('Add a\r\nthing');
+  assert.match(screen(), /Add a thing/);
+  assert.match(screen(), /What should the team do\?/, 'still on the goal');
+  app.onKey('\u007f\u007f\u007f\u007f\u007f\u007f');
+  assert.doesNotMatch(screen(), /Add a thing/, 'held backspace deletes every time');
+  assert.match(screen(), /Add a/);
+  keys('\r'); // → lead
+  app.onKey('\t\t'); // two steps at once
+  assert.match(screen(), /An auditor\?/);
+  app.onKey('\u001b[B\u001b[B'); // a held arrow: both count (from "another vendor" past Alpha to Beta)
+  assert.match(screen(), /◉ Beta/);
+});
+
+test('new team run form: t sets how hard the lead thinks, + types a model and keeps it, p lets a member take tasks side by side', async () => {
+  const { app, keys, type, screen } = setup();
+  const { loadConfig } = await import('../src/config.js');
+  app.data.agents = () => [{ id: 'claude', label: 'Claude Code', installed: true }, { id: 'alpha', label: 'Alpha', installed: true }];
+  app.push(newRunScreen(app));
+  type('Do it');
+  keys('\r'); // → lead
+  await until(() => !/models…/.test(screen()));
+  keys('t', 't', 't');
+  assert.match(screen(), /opus › · high/);
+  keys('+');
+  assert.match(screen(), /a model for Claude Code/);
+  type('claude-opus-6-0');
+  keys('\r');
+  assert.match(screen(), /claude-opus-6-0 › · high/);
+  assert.deepEqual(loadConfig().customModels.claude, ['claude-opus-6-0']);
+  keys('\r'); // → team
+  keys('\u001b[B', 'p', 't');
+  assert.match(screen(), /Alpha has no thinking setting/);
+  assert.match(screen(), /×2/);
+  keys('6');
+  assert.match(screen(), /alpha.*up to 2 tasks at once/i);
+  assert.match(screen(), /claude-opus-6-0 · high effort/);
+});
+
+test('interview: going back a question keeps your answer; the first question needs esc twice to leave', async () => {
+  const { app, keys, screen } = setup();
+  app.push(interviewScreen(app, { goal: 'Add slugify', team: normalizeTeam({ lead: 'alpha', members: ['beta'] }), worktrees: false, after: 'none' }));
+  await until(() => /ROUND 1\/3/.test(screen()));
+  keys('\u001b[B', '\r'); // q1: throw
+  assert.match(screen(), /question 2 of 2/);
+  keys('\u001b[D'); // ← back
+  assert.match(screen(), /question 1 of 2/);
+  assert.match(screen(), /❯ 2 {2}throw/, 'on the answer given before');
+  keys('\u001b');
+  assert.match(screen(), /esc again leaves the questions/);
+  assert.match(screen(), /The lead asks/, 'one esc does not throw the answers away');
+});
+
+test('interview: a long answer wraps under its number instead of being cut off', async () => {
+  const { app, screen } = setup();
+  const sc = interviewScreen(app, { goal: 'X', team: normalizeTeam({ lead: 'alpha', members: ['beta'] }), worktrees: false, after: 'none' });
+  app.push(sc);
+  await until(() => /ROUND 1\/3/.test(screen()));
+  const { choiceFor } = await import('../src/flow.js');
+  const q = { title: 'T', question: 'Q', options: ['a'.repeat(30), 'b'], recommended: 'b' };
+  assert.equal(choiceFor(q).choice, 1, 'the recommendation by default');
+  assert.equal(choiceFor(q, 'my own words').custom.value, 'my own words', 'a typed answer comes back in its box');
 });

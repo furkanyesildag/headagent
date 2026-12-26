@@ -167,8 +167,36 @@ export class App {
     this.paint();
   }
 
+  /**
+   * Keys that arrive together (a held arrow key, fast typing, a slow terminal, a paste) come in one
+   * chunk: split it into keys, so none is lost, and paint once at the end. Typed text stays one
+   * piece where you are typing, so a paste goes in at once.
+   */
   onKey = (buf) => {
-    const key = String(buf);
+    const str = String(buf);
+    // Where you type, a chunk without escape sequences is typed or pasted text: it goes in whole
+    // (its line breaks become spaces), and only an Enter at its very end still sends it.
+    if (this.top?.typing && str.length > 1 && /[^\x00-\x1f\x7f]/.test(str) && !/[\x1b\x7f\b]/.test(str)) {
+      const body = /[^\r\n]\r$/.test(str) && !/[\r\n]/.test(str.slice(0, -1)) ? str.slice(0, -1) : str;
+      this.batch = true;
+      try { this.onOneKey(body); if (body !== str) this.onOneKey('\r'); } finally { this.batch = false; }
+      this.paint();
+      return;
+    }
+    const keys = str.length <= 1 ? [str] : str.match(/\x1b\[[0-9;?]*[A-Za-z~]|\x1bO[A-Za-z]|\x1b|\r\n|[\x00-\x1f\x7f]|[^\x00-\x1f\x7f\x1b]+/g) || [];
+    this.batch = true;
+    try {
+      for (const k of keys) {
+        if (this.done || this.suspended) break;
+        const one = k === '\x1bOA' ? '\x1b[A' : k === '\x1bOB' ? '\x1b[B' : k === '\x1bOC' ? '\x1b[C' : k === '\x1bOD' ? '\x1b[D' : k;
+        const typing = Boolean(this.top?.typing);
+        for (const x of typing || one.length === 1 || one.startsWith('\x1b') ? [one] : [...one]) this.onOneKey(x);
+      }
+    } finally { this.batch = false; }
+    this.paint();
+  };
+
+  onOneKey(key) {
     const s = this.top;
     if (!s) return;
     if (key === '\u0003' || (key === 'q' && !s.typing)) {
@@ -196,10 +224,10 @@ export class App {
       if (hit) { s.sel = items.indexOf(hit); hit.run?.(this); return; }
     }
     this.paint();
-  };
+  }
 
   paint() {
-    if (this.suspended || this.done || !this.top) return;
+    if (this.batch || this.suspended || this.done || !this.top) return;
     const screen = this.render();
     this.out.write(`${ESC}H${screen.split('\n').map((l) => `${l}${ESC}K`).join('\n')}${ESC}J`);
   }

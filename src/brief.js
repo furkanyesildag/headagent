@@ -16,7 +16,7 @@ function qaText(history) {
   return history.map((r, i) => `Round ${i + 1}:\n${r.map((q) => `- ${q.title}: ${q.question}\n  Answer: ${q.answer}${q.answer === q.recommended ? ' (your recommendation)' : ''}`).join('\n')}`).join('\n\n');
 }
 
-export function grillPrompt({ goal, lead, manifest, history = [], round = 1, maxRounds = 3 }) {
+export function grillPrompt({ goal, lead, manifest, history = [], round = 1, maxRounds = 3, revised = false }) {
   const last = round >= maxRounds;
   const roster = lead.members.map((m) => `- ${m.name}: ${describeNode(m, manifest)}${m.role ? ` — ${m.role}` : ''}`).join('\n');
   return [
@@ -32,6 +32,7 @@ export function grillPrompt({ goal, lead, manifest, history = [], round = 1, max
     'Treat the open decisions as a tree: some only make sense once others are settled. In each round ask only decisions whose prerequisites are already settled, never two questions where the answer to one could change the other.',
     `Ask at most ${MAX_QUESTIONS} questions in a round, the most consequential first. For each, give your recommended answer, and word the question so that accepting your recommendation is the natural "yes". Skip anything that does not change the outcome.`,
     history.length ? `\n<answers-so-far>\n${qaText(history)}\n</answers-so-far>` : '',
+    revised ? 'The human went back and changed earlier answers: these are the answers now. Forget any question you asked that was built on the old ones.' : '',
     '',
     last
       ? `This is round ${round}, the last one: do not ask anything more. Write the brief now, choosing your recommendation for anything still open and saying so.`
@@ -73,7 +74,9 @@ export function interpretAnswer(q, typed) {
 
 /**
  * Interview the human through the lead, then return the brief.
- * ask(questions, { round, maxRounds }) → Promise<answers[]> (strings, same order) or null to stop early.
+ * ask(questions, { round, maxRounds, answers?, canGoBack }) → Promise<answers[]> (strings, same
+ * order), null to stop early, or { back: true } to go back to the round before (its questions come
+ * again with their answers filled in; the lead is asked again only if an answer changed).
  */
 export async function runBrief(root, { goal, lead, manifest = {}, ask, maxRounds = 3, timeoutMs, onEvent = () => {}, history: prior = [], onOutput }) {
   const history = [...prior];
@@ -84,11 +87,13 @@ export async function runBrief(root, { goal, lead, manifest = {}, ask, maxRounds
   let resumable = false;
   try { resumable = Boolean(getRunner(lead.agent, manifest).resumable); } catch { /* runAgent reports it */ }
   let session = null;
+  let revised = false;
   for (let round = 1; ; round++) {
     const final = stopped || round >= maxRounds;
     onEvent({ type: 'thinking', round });
-    const prompt = grillPrompt({ goal, lead, manifest, history, round: final ? maxRounds : round, maxRounds });
-    const opts = { cwd: root, mode: 'read', timeoutMs, manifest, from: 'headagent', model: lead.model, name: lead.name, onOutput };
+    const prompt = grillPrompt({ goal, lead, manifest, history, round: final ? maxRounds : round, maxRounds, revised });
+    revised = false;
+    const opts = { cwd: root, mode: 'read', timeoutMs, manifest, from: 'headagent', model: lead.model, effort: lead.effort, name: lead.name, onOutput };
     let r = await runAgent(lead.agent, prompt, { ...opts, resume: resumable && session ? session : undefined });
     if (!r.ok && session) { session = null; r = await runAgent(lead.agent, prompt, opts); } // its session is gone: ask fresh
     if (r.session) session = r.session;
@@ -99,8 +104,26 @@ export async function runBrief(root, { goal, lead, manifest = {}, ask, maxRounds
     if (!parsed) return done(r.output.trim());
     if (parsed.brief) return done(parsed.brief);
     if (final) return done(`${goal.trim()}\n\nOpen questions the lead still had (it decides them with its own recommendations):\n${parsed.questions.map((q) => `- ${q.title}: ${q.recommended}`).join('\n')}`);
-    const answers = await ask(parsed.questions, { round, maxRounds });
-    if (!answers) { stopped = true; history.push(parsed.questions.map((q) => ({ ...q, answer: 'your call (use your recommendation)' }))); continue; }
-    history.push(parsed.questions.map((q, i) => ({ ...q, answer: answers[i] || q.recommended || 'your call' })));
+    // The rounds answered in this interview can be gone back to. The round on top of `stack` is
+    // the one asked; going back puts the round before it on top, with its answers filled in.
+    const stack = [{ questions: parsed.questions, round }];
+    for (;;) {
+      const cur = stack[stack.length - 1];
+      const answers = await ask(cur.questions, { round: cur.round, maxRounds, answers: cur.preset, canGoBack: history.length > prior.length });
+      if (answers?.back) {
+        if (history.length <= prior.length) continue; // nothing earlier: this round again
+        const prev = history.pop();
+        stack.push({ questions: prev.map(({ answer, ...q }) => q), round: cur.round - 1, preset: prev.map((q) => q.answer) });
+        continue;
+      }
+      if (!answers) { stopped = true; history.push(cur.questions.map((q) => ({ ...q, answer: 'your call (use your recommendation)' }))); break; }
+      history.push(cur.questions.map((q, i) => ({ ...q, answer: answers[i] || q.recommended || 'your call' })));
+      stack.pop();
+      if (!stack.length) break; // the newest round: the lead takes it from here
+      // An earlier round answered again. The same answers: the round that waits comes back as it
+      // was. Changed: the rounds after it were built on the old answers, so the lead asks afresh.
+      if (!cur.preset.every((a, i) => a === history[history.length - 1][i].answer)) { revised = true; break; }
+    }
+    round = history.length - prior.length; // the loop moves on to the next round
   }
 }

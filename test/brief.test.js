@@ -128,3 +128,35 @@ test('model lists: Codex, Antigravity and OpenCode output parse into choices', (
   assert.deepEqual(oc.map((m) => m.id), ['ollama/qwen:14b', 'opencode/free-one-free', 'opencode/paid-model']);
   assert.equal(PARSERS.codex('not json').length, 0);
 });
+
+test('runBrief: going back a round; the same answers bring the next round back without asking the lead again', async () => {
+  const { root, state, manifest } = repo();
+  const lead = normalizeTeam({ lead: 'alpha', members: ['beta'] });
+  const leadCalls = () => (existsSync(join(state, 'calls.log')) ? readFileSync(join(state, 'calls.log'), 'utf8').split('\n').filter((l) => l.startsWith('alpha|')).length : 0);
+  const seen = [];
+  const script = [
+    (qs, m) => { assert.equal(m.canGoBack, false); return ['throw', 'yes']; },
+    (qs, m) => { assert.equal(qs[0].id, 'q3'); assert.equal(m.canGoBack, true); return { back: true }; },
+    (qs, m) => { assert.equal(qs[0].id, 'q1'); assert.deepEqual(m.answers, ['throw', 'yes'], 'the earlier answers are filled in'); return ['throw', 'yes']; },
+    (qs, m) => { assert.equal(qs[0].id, 'q3', 'the waiting round, as it was'); return ['80']; },
+  ];
+  const b = await runBrief(root, { goal: 'Add slugify FAKE_TWO_ROUNDS', lead, manifest, ask: async (qs, m) => { seen.push(m.round); return script[seen.length - 1](qs, m); } });
+  assert.deepEqual(seen, [1, 2, 1, 2]);
+  assert.match(b.brief, /Decisions: throw \| yes[^|]* \| 80/);
+  assert.equal(leadCalls(), 3, 'round 1, round 2, the brief: going back cost no extra call');
+});
+
+test('runBrief: a changed earlier answer sends the lead the new answers', async () => {
+  const { root, manifest } = repo();
+  const lead = normalizeTeam({ lead: 'alpha', members: ['beta'] });
+  let n = 0;
+  const b = await runBrief(root, { goal: 'Add slugify FAKE_TWO_ROUNDS', lead, manifest, ask: async (qs) => {
+    n++;
+    if (n === 1) return ['throw', 'yes'];
+    if (n === 2) return { back: true };
+    if (n === 3) return ['empty string', 'no'];
+    return [qs[0].recommended];
+  } });
+  assert.match(b.brief, /Decisions: empty string[^|]* \| no \| no cap/);
+  assert.match(grillPrompt({ goal: 'g', lead, manifest, history: [], revised: true }), /went back and changed earlier answers/);
+});

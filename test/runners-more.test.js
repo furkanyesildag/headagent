@@ -99,3 +99,16 @@ test('setup wires Copilot CLI, Qwen Code and Grok Build', async () => {
     if (prevCopilot !== undefined) process.env.COPILOT_HOME = prevCopilot;
   }
 });
+
+test('thinking level: --effort for Claude Code, model_reasoning_effort for Codex, nothing for the rest', () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'headagent-effort-'));
+  const claude = RUNNERS.claude.args('P', 'read', { model: 'opus', effort: 'high', cwd: tmp });
+  assert.deepEqual(claude.slice(claude.indexOf('--effort'), claude.indexOf('--effort') + 2), ['--effort', 'high']);
+  assert.ok(!RUNNERS.claude.args('P', 'read', { cwd: tmp }).includes('--effort'), 'no level: the CLI\'s own default');
+  assert.ok(!RUNNERS.claude.args('P', 'read', { effort: 'turbo', cwd: tmp }).includes('--effort'), 'an unknown level is not passed on');
+  const codex = RUNNERS.codex.args('P', 'write', { effort: 'xhigh', tmp });
+  assert.deepEqual(codex.slice(codex.indexOf('-c'), codex.indexOf('-c') + 2), ['-c', 'model_reasoning_effort=xhigh']);
+  assert.ok(codex.indexOf('-c') < codex.indexOf('P'));
+  assert.ok(!RUNNERS.codex.args('P', 'write', { effort: 'max', tmp }).includes('-c'), 'Codex has no "max"');
+  assert.ok(!RUNNERS.copilot.args('P', 'read', { effort: 'high' }).includes('--effort'));
+});

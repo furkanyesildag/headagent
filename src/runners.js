@@ -164,6 +164,20 @@ export function sessionOf(agent, e, runner) {
 
 const modelFlag = (flag, model) => (model ? [flag, model] : []);
 
+/**
+ * How hard a model thinks, per CLI that lets you choose: Claude Code takes --effort, Codex its
+ * model_reasoning_effort setting. Other CLIs run on their own setting. The first entry is "the
+ * CLI's default" (no flag).
+ */
+export const EFFORTS = {
+  claude: [null, 'low', 'medium', 'high', 'xhigh', 'max'],
+  codex: [null, 'low', 'medium', 'high', 'xhigh'],
+};
+const effortFlag = (agent, effort) => {
+  if (!effort || !EFFORTS[agent]?.includes(effort)) return [];
+  return agent === 'codex' ? ['-c', `model_reasoning_effort=${effort}`] : ['--effort', effort];
+};
+
 /** Cost and token counts from a CLI's JSON result, when it reports them (Claude Code, Gemini CLI). */
 export function usageOf(j) {
   if (!j || typeof j !== 'object') return undefined;
@@ -211,7 +225,7 @@ export const RUNNERS = {
     // Resume (steering): `claude -p <prompt> --resume <session-id>` continues that conversation.
     resumable: true,
     sessionFrom: SESSION.claude,
-    args: (prompt, mode, ctx = {}) => ['-p', prompt, ...(ctx.resume ? ['--resume', ctx.resume] : []), '--output-format', 'stream-json', '--verbose', ...modelFlag('--model', ctx.model), ...{
+    args: (prompt, mode, ctx = {}) => ['-p', prompt, ...(ctx.resume ? ['--resume', ctx.resume] : []), '--output-format', 'stream-json', '--verbose', ...modelFlag('--model', ctx.model), ...effortFlag('claude', ctx.effort), ...{
       read: ['--permission-mode', 'default', '--disallowedTools', 'Edit,Write,MultiEdit,NotebookEdit', '--allowedTools', CLAUDE_GIT_READ(ctx.cwd)],
       check: ['--permission-mode', 'default', '--disallowedTools', 'Edit,Write,MultiEdit,NotebookEdit', '--allowedTools', CLAUDE_VERIFY_TOOLS(ctx.cwd)],
       write: ['--permission-mode', 'acceptEdits', '--allowedTools', CLAUDE_VERIFY_TOOLS(ctx.cwd)],
@@ -240,7 +254,7 @@ export const RUNNERS = {
         : ['--sandbox', mode === 'write' ? 'workspace-write' : 'read-only']; // check: commands run, the filesystem stays read-only
       // --image=<file> (with =, so the image list cannot swallow the prompt): screenshots for the screen agent's model.
       const images = (ctx.images || []).map((f) => `--image=${f}`);
-      return ['exec', '--skip-git-repo-check', '--json', ...perms, ...modelFlag('--model', ctx.model), ...images, '--output-last-message', ctx.outFile, ...(ctx.resume ? ['resume', ctx.resume] : []), prompt];
+      return ['exec', '--skip-git-repo-check', '--json', ...perms, ...modelFlag('--model', ctx.model), ...effortFlag('codex', ctx.effort), ...images, '--output-last-message', ctx.outFile, ...(ctx.resume ? ['resume', ctx.resume] : []), prompt];
     },
     parse(stdout, ctx) {
       // --json: JSONL events (thread.started, item.completed, turn.completed with usage, error / turn.failed)
@@ -581,7 +595,7 @@ export function delegatePrompt({ task, agent, from, mode = 'read', role, context
  *   signal     an AbortSignal: stop the CLI (SIGTERM, then SIGKILL after 5s); the result has stopped: true
  * @returns {Promise<{agent, ok, output, exitCode, durationMs, stderr, session?, usage?, stopped?, error?}>}
  */
-export function runAgent(agent, prompt, { cwd = process.cwd(), mode = 'read', timeoutMs = 15 * 60_000, manifest = {}, from, onStart, model, name, busRoot, onOutput, onSession, resume, signal, asTool = false, images } = {}) {
+export function runAgent(agent, prompt, { cwd = process.cwd(), mode = 'read', timeoutMs = 15 * 60_000, manifest = {}, from, onStart, model, name, busRoot, onOutput, onSession, resume, signal, asTool = false, images, effort } = {}) {
   const started = Date.now();
   const depth = currentDepth();
   const fail = (error) => Promise.resolve({ agent, ok: false, output: '', exitCode: null, durationMs: 0, stderr: '', error });
@@ -594,7 +608,7 @@ export function runAgent(agent, prompt, { cwd = process.cwd(), mode = 'read', ti
 
   if (runner.modes && !runner.modes.includes(mode)) return fail(`${runner.label} runs only in ${runner.modes.join(' or ')} mode here, not ${mode}: give it a writing task, or another agent the ${mode} work.`);
   if (resume && !runner.resumable) return fail(`${runner.label} cannot resume a session.`);
-  const ctx = { tmp: mkdtempSync(join(tmpdir(), 'headagent-run-')), model, resume, cwd, images };
+  const ctx = { tmp: mkdtempSync(join(tmpdir(), 'headagent-run-')), model, effort, resume, cwd, images };
   const args = runner.args(prompt, mode, ctx);
   const bin = runner.binFor?.(ctx) || runner.bin;
   const env = {

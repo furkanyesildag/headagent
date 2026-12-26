@@ -22,6 +22,15 @@ All notable changes to this project are documented here. The format follows [Kee
 - A video of the screen agent (`docs/assets/screen-agent.mp4` / `.gif`, rendered offscreen by `companion/scripts/video.mjs`: the companion's real overlay over a made-up desktop, no model called) and pictures of the companion's setup (`companion/scripts/setup-shots.mjs`), in a rewritten README section and on the site: no API key needed (your Claude Code or Codex sign-in), the companion app, safety and what is under the hood.
 - The MCP tools take `target_app` and `input` (`headagent_screen_task`) and `app` (`headagent_screen_look` lists that app's elements).
 - Codex can be given images (`--image=<file>`), and `runAgent` takes `asTool` for a CLI used as another agent's model: it spends no delegation depth and cannot delegate onwards.
+- **How hard each agent thinks.** In the new team run form, `t` sets the thinking level of the lead, a member or the auditor: Claude Code's `--effort` (low, medium, high, xhigh, max) and Codex's `model_reasoning_effort` (low to xhigh). Teams in `headagent.json` take `effort` too. Other CLIs keep their own setting.
+- **Any model, also a new one.** Claude Code's list starts with its aliases (`opus`, `fable`, `sonnet`, `haiku`), which always mean the newest model of each family, so a new release shows up without a headagent update; Opus is in the list now. `+` types a model that no list has; it is kept (`customModels` in your config) and offered first from then on.
+- **Change the team while it works.** `/models` in a conversation changes someone's model or thinking level (used from their next run, even in the turn going on), how many tasks a member takes at once, and adds or takes off members (from the next turn).
+- **A member can work on several tasks at once.** `p` in the form (or `parallel` in a team) lets a member take up to four of its tasks side by side, each a separate run of its CLI; the lead is told and plans for it.
+- **Going back in the lead's questions.** ← or esc goes to the previous question with your answer kept, and from a round's first question to the round before: if your answers stay the same, the next round comes back without asking the lead again; if one changed, the lead gets the new answers. Leaving from the very first question takes a second esc. Long answers wrap instead of being cut off, and each round says how many more may follow.
+
+### Fixed
+- Keys that arrive together (a held arrow key, fast typing, a busy terminal) were dropped by the app: they are now all handled, and the screen is painted once for them, so it keeps up. A paste stays one piece and its line breaks no longer submit it.
+- Text fields: ↑↓ move a line up or down in a long, wrapped text (the goal, a message), and Ctrl+Z / Ctrl+Y undo and redo.
 
 ## [0.8.0] - 2026-12-13
 

@@ -396,3 +396,52 @@ test('quality gates: a failing gate goes back to the member once; still failing,
   assert.match(byKey.t1.error, /quality gate `node -e "process.exit\(3\)"` failed after 1 fix attempt/);
   assert.equal(byKey.r1.status, 'done', 'read tasks are not gated');
 });
+
+test('a member\'s effort and tasks-at-once survive normalizing; teamDef gives back a team you can change', async () => {
+  const { teamDef } = await import('../src/team.js');
+  const lead = normalizeTeam({ lead: { agent: 'alpha', model: 'm', effort: 'high' }, members: [{ agent: 'beta', effort: 'low', parallel: 3, role: 'backend' }, 'gamma:review'], auditor: { agent: 'delta', effort: 'max' } });
+  assert.equal(lead.effort, 'high');
+  assert.deepEqual([lead.members[0].effort, lead.members[0].parallel], ['low', 3]);
+  assert.equal(lead.members[1].parallel, undefined, 'one task at a time unless asked');
+  assert.equal(lead.auditor.effort, 'max');
+  assert.match(orgChart(lead), /Beta|beta.*low effort · up to 3 tasks at once/);
+  const def = teamDef(lead);
+  def.members.push({ agent: 'alpha', model: 'x' });
+  def.members[0].model = 'fast';
+  const again = normalizeTeam(def);
+  assert.deepEqual(again.members.map((m) => m.name), ['backend', 'review', 'alpha'], 'names kept, the new one gets its own');
+  assert.equal(again.members[0].model, 'fast');
+  assert.equal(again.members[0].parallel, 3);
+  assert.equal(again.auditor.name, 'auditor');
+});
+
+test('runTeam: a member that takes two tasks at once runs them side by side', async () => {
+  const { root, put, spans } = repo(['alpha', 'beta']);
+  process.env.FAKE_SLEEP = '400';
+  try {
+    put('plan.json', { tasks: [
+      { id: 'a', title: 'Look at one', assignee: 'r', mode: 'read' },
+      { id: 'b', title: 'Look at two', assignee: 'r', mode: 'read' },
+    ] });
+    const team = normalizeTeam({ lead: 'alpha', members: [{ agent: 'beta', name: 'r', role: 'review', parallel: 2 }] });
+    const res = await runTeam(root, { goal: 'Two at once', team, rounds: 0 });
+    assert.deepEqual(res.tasks.map((t) => t.status), ['done', 'done']);
+    const s = spans().filter((x) => x[0] === 'r').map((x) => [Number(x[1]), Number(x[2])]);
+    assert.equal(s.length, 2);
+    assert.ok(s[0][0] < s[1][1] && s[1][0] < s[0][1], 'the two runs overlap');
+  } finally { delete process.env.FAKE_SLEEP; }
+});
+
+test('runTeam: a model changed while the team works is used from that member\'s next run', async () => {
+  const { root, put, calls } = repo(['alpha', 'beta']);
+  const { updateRun } = await import('../src/bus.js');
+  put('plan.json', { tasks: [{ id: 'a', title: 'Build it', assignee: 'b', mode: 'write' }] });
+  const team = normalizeTeam({ lead: 'alpha', members: [{ agent: 'beta', name: 'b', model: 'old-model' }] });
+  const res = await runTeam(root, {
+    goal: 'Switch models', team, rounds: 0,
+    onEvent: (e) => { if (e.type === 'start') updateRun(root, e.runId, (r) => { r.overrides = { b: { model: 'new-model', effort: '' } }; }); },
+  });
+  assert.equal(res.status, 'approved');
+  assert.ok(calls().some((c) => c[0] === 'beta' && c[4] === 'new-model'), 'the task ran on the new model');
+  assert.ok(!calls().some((c) => c[0] === 'beta' && c[4] === 'old-model'));
+});

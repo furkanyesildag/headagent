@@ -69,7 +69,9 @@ else if (prompt.includes('reached your step limit')) {
 } else if (prompt.includes('make sure you understand exactly what the human wants')) {
   // Lead, interviewing the human: one round of questions, then the brief with the answers in it.
   const answered = [...prompt.matchAll(/Answer: (.+)/g)].map((m) => m[1]);
-  if (!answered.length) out('Two things to settle.\n```json\n{"questions":[{"id":"q1","title":"Empty input","question":"What should slugify return for an empty string?","options":["empty string","throw"],"recommended":"empty string"},{"id":"q2","title":"Accents","question":"Strip accents?","recommended":"yes"}]}\n```');
+  // "FAKE_TWO_ROUNDS" in the goal: a second round (one question) once the first is answered.
+  if (answered.length === 2 && prompt.includes('FAKE_TWO_ROUNDS')) out('One more.\n```json\n{"questions":[{"id":"q3","title":"Max length","question":"Cap the length?","options":["no cap","80"],"recommended":"no cap"}]}\n```');
+  else if (!answered.length) out('Two things to settle.\n```json\n{"questions":[{"id":"q1","title":"Empty input","question":"What should slugify return for an empty string?","options":["empty string","throw"],"recommended":"empty string"},{"id":"q2","title":"Accents","question":"Strip accents?","recommended":"yes"}]}\n```');
   else out(`\`\`\`json\n${JSON.stringify({ done: true, brief: `## Brief\nDecisions: ${answered.join(' | ')}\n- [ ] tests pass` })}\n\`\`\``);
 } else if (prompt.includes('split the goal into tasks for your team')) {
   if (state && prompt.includes('<brief>')) appendFileSync(join(state, 'saw-brief.log'), 'plan\n');
