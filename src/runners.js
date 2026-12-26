@@ -42,10 +42,24 @@ function lastJson(stdout) {
 // Read mode may still look at history and the diff it is asked to review.
 export const GIT_READ_CMDS = ['git status', 'git diff', 'git log', 'git show'];
 export const VERIFY_CMDS = [
-  'npm test', 'npm run test', 'npm run lint', 'npm run build', 'npx tsc', 'pnpm test', 'pnpm run', 'yarn test', 'yarn run', 'bun test',
-  'node --test', 'pytest', 'python -m pytest', 'go test', 'go vet', 'cargo test', 'cargo check', 'cargo clippy', 'make test',
+  'npm test', 'npm run test', 'npm run lint', 'npm run build', 'npm run typecheck', 'npx tsc', 'pnpm test', 'pnpm run', 'yarn test', 'yarn run', 'bun test', 'bun run', 'deno test',
+  'node --test', 'pytest', 'python -m pytest', 'go test', 'go vet', 'go build', 'cargo test', 'cargo check', 'cargo clippy', 'cargo build', 'make test', 'make build', 'make check',
+  // Building is how a member knows its code compiles: Apple platforms, the JVM, .NET, Flutter, Elixir, Ruby, PHP, C/C++.
+  'xcodebuild', 'xcrun', 'xcodegen', 'tuist', 'swift build', 'swift test', 'swiftlint', 'swiftformat',
+  'gradle', './gradlew', 'mvn test', 'mvn verify', 'mvn compile', 'dotnet build', 'dotnet test', 'flutter test', 'flutter analyze', 'dart test', 'dart analyze',
+  'mix test', 'mix compile', 'bundle exec rspec', 'rspec', 'phpunit', 'vendor/bin/phpunit', 'cmake --build', 'ctest',
   ...GIT_READ_CMDS,
 ];
+
+/**
+ * The commands a member may run to check its work: the list above, plus the repository's own
+ * quality gates and any `allowCommands` in .headagent/headagent.json (its build, its test runner).
+ */
+export function verifyCmds(manifest = {}) {
+  const extra = [...(Array.isArray(manifest.allowCommands) ? manifest.allowCommands : []), ...(Array.isArray(manifest.gates) ? manifest.gates : [])]
+    .map((c) => String(c || '').trim()).filter((c) => c && !/[,()]/.test(c) && !/[;&|`$<>]/.test(c));
+  return [...new Set([...VERIFY_CMDS, ...extra])];
+}
 // Claude allows a compound command (`git status && cat a.js`) only when every part is allowed, and
 // its models look around with the shell, so plain read-only inspection is allowed in every mode.
 // mcp__headagent: the team's own tools (claim files, message a teammate), which -p mode would deny.
@@ -54,7 +68,7 @@ const CLAUDE_LOOK = [...LOOK_CMDS.map((c) => `Bash(${c}:*)`), 'mcp__headagent'];
 // `git -C <this repo> diff` too (models reach for it once a plain command was refused), never another path.
 const gitAt = (cwd) => (cwd && !/[,()]/.test(cwd) ? GIT_READ_CMDS.map((c) => `Bash(${c.replace(/^git /, `git -C ${cwd} `)}:*)`) : []);
 const CLAUDE_GIT_READ = (cwd) => [...GIT_READ_CMDS.map((c) => `Bash(${c}:*)`), ...gitAt(cwd), ...CLAUDE_LOOK].join(',');
-const CLAUDE_VERIFY_TOOLS = (cwd) => [...VERIFY_CMDS.map((c) => `Bash(${c}:*)`), ...gitAt(cwd), ...CLAUDE_LOOK].join(',');
+const CLAUDE_VERIFY_TOOLS = (cwd, cmds = VERIFY_CMDS) => [...cmds.map((c) => `Bash(${c}:*)`), ...gitAt(cwd), ...CLAUDE_LOOK].join(',');
 
 /** Told to every headless agent: only plain commands are pre-approved, so it shouldn't wrap them. */
 export const SHELL_HINT = 'You run headless in the repository\'s root directory, where only plain commands are pre-approved: run them there directly (`git status`, `git diff`, the project\'s test command), without `cd` or `git -C`, or they are refused.';
@@ -124,19 +138,87 @@ const ACTIVITY = {
   },
 };
 
-/** Readable steps from a chunk of a CLI's raw output (JSONL). Unknown agents and plain text give []. */
-export function activityOf(agent, text) {
+const SUB_TOOL = /^(agent|task)$/i;
+// A sub-agent's report without the tags Claude Code wraps around it.
+const cleanReport = (t) => String(t || '').split('\n').filter((l) => !/^\s*<\/?[\w-]+>\s*$/.test(l) && !/^\s*<[\w-]+>.*<\/[\w-]+>\s*$/.test(l)).join('\n').trim();
+/** Its first line worth reading: no markdown, no code fences; a heading ending in ":" takes the next line along. */
+const plainLine = (t) => {
+  const lines = cleanReport(t).split('\n').map((l) => l.replace(/[*`#>]/g, '').replace(/^\s*[-•]\s+/, '').trim()).filter((l) => l && !/^```/.test(l) && !/^[-_=]{3,}$/.test(l));
+  return lines[0]?.endsWith(':') && lines[1] ? `${lines[0]} ${lines[1]}` : lines[0] || '';
+};
+const resultText = (c) => (typeof c === 'string' ? c : Array.isArray(c) ? c.map((x) => x?.text || '').join('\n') : '');
+
+/**
+ * What an agent did, as a tree: its steps, and the sub-agents it started (Claude Code's Agent
+ * tool), each with its own steps, state, tool count, tokens, time and summary. A sub-agent can
+ * start sub-agents too. → { items: [{ kind: 'step', text } | { kind: 'sub', id, title, type,
+ * prompt, status: running|done|failed, items, tools, tokens, ms, now, summary }] }
+ */
+export function activityTree(agent, text) {
   const fn = ACTIVITY[agent];
-  const steps = [];
+  const root = { items: [] };
+  const subs = new Map();
+  const newSub = (id, input = {}) => {
+    const sub = { kind: 'sub', id, title: firstLine(input.description) || firstLine(input.prompt) || 'sub-agent', type: input.subagent_type || null, prompt: String(input.prompt || ''), status: 'running', items: [], tools: 0, tokens: 0, ms: 0, now: '', summary: '', report: '' };
+    subs.set(id, sub);
+    return sub;
+  };
+  // Where an event belongs: the sub-agent it names, else the agent itself. A sub-agent whose start
+  // was not in the log (a log read from the middle) still gets its own branch.
+  const into = (parent) => {
+    if (!parent) return root;
+    if (!subs.has(parent)) root.items.push(newSub(parent));
+    return subs.get(parent);
+  };
+  const step = (t) => (t ? { kind: 'step', text: t } : null);
   for (const line of String(text).split('\n')) {
     if (!line.startsWith('{')) continue;
     let e;
     try { e = JSON.parse(line); } catch { continue; }
     // headagent's own marker in a task log: someone steered the agent at this point (see steerMarker).
-    if (e.type === STEER_EVENT) { steps.push(`✉ ${e.from || 'human'}: ${firstLine(e.text)}`); continue; }
-    if (fn) for (const s of fn(e)) if (s) steps.push(s);
+    if (e.type === STEER_EVENT) { root.items.push(step(`✉ ${e.from || 'human'}: ${firstLine(e.text)}`)); continue; }
+    if (agent !== 'claude') { if (fn) for (const t of fn(e)) if (t) root.items.push(step(t)); continue; }
+    if (e.type === 'assistant') {
+      const box = into(e.parent_tool_use_id);
+      for (const c of e.message?.content || []) {
+        if (c.type === 'tool_use' && SUB_TOOL.test(c.name)) box.items.push(newSub(c.id, c.input));
+        else if (c.type === 'tool_use') box.items.push(step(toolStep(c.name, c.input)));
+        else if (c.type === 'text') { const t = say(c.text); if (t) box.items.push(step(t)); }
+      }
+    } else if (e.type === 'system' && e.tool_use_id && subs.has(e.tool_use_id)) {
+      const sub = subs.get(e.tool_use_id);
+      if (e.subtype === 'task_started' && e.description) { sub.title = firstLine(e.description); sub.type ||= e.subagent_type || null; }
+      if (e.subtype === 'task_progress') { sub.tools = e.usage?.tool_uses ?? sub.tools; sub.tokens = e.usage?.total_tokens ?? sub.tokens; sub.ms = e.usage?.duration_ms ?? sub.ms; sub.now = firstLine(e.description); }
+      if (e.subtype === 'task_notification') { sub.status = /fail|error|kill|stop|cancel/i.test(e.status || '') ? 'failed' : 'done'; sub.summary = plainLine(e.summary) || sub.summary; sub.report = cleanReport(e.summary) || sub.report; sub.now = ''; }
+    } else if (e.type === 'user' && !e.parent_tool_use_id) {
+      for (const c of e.message?.content || []) {
+        const sub = c.type === 'tool_result' && subs.get(c.tool_use_id);
+        if (!sub) continue;
+        if (sub.status === 'running') sub.status = c.is_error ? 'failed' : 'done';
+        sub.summary ||= plainLine(resultText(c.content));
+        sub.report ||= cleanReport(resultText(c.content));
+        sub.now = '';
+      }
+    }
   }
-  return steps;
+  return root;
+}
+
+/** A tree as plain lines (sub-agents indented under their header), for the places that show text. */
+export function flattenActivity(items) {
+  const out = [];
+  for (const it of items) {
+    if (it.kind === 'step') { out.push(it.text); continue; }
+    out.push(`sub-agent: ${it.title}`);
+    out.push(...flattenActivity(it.items).map((l) => `  │ ${l}`));
+    if (it.status !== 'running') out.push(`  └ ${it.status === 'failed' ? '✗ failed' : '✓ done'}${it.summary ? `: ${it.summary}` : ''}`);
+  }
+  return out;
+}
+
+/** Readable steps from a chunk of a CLI's raw output (JSONL). Unknown agents and plain text give []. */
+export function activityOf(agent, text) {
+  return flattenActivity(activityTree(agent, text).items);
 }
 
 export const STEER_EVENT = 'headagent.steer';
@@ -227,8 +309,8 @@ export const RUNNERS = {
     sessionFrom: SESSION.claude,
     args: (prompt, mode, ctx = {}) => ['-p', prompt, ...(ctx.resume ? ['--resume', ctx.resume] : []), '--output-format', 'stream-json', '--verbose', ...modelFlag('--model', ctx.model), ...effortFlag('claude', ctx.effort), ...{
       read: ['--permission-mode', 'default', '--disallowedTools', 'Edit,Write,MultiEdit,NotebookEdit', '--allowedTools', CLAUDE_GIT_READ(ctx.cwd)],
-      check: ['--permission-mode', 'default', '--disallowedTools', 'Edit,Write,MultiEdit,NotebookEdit', '--allowedTools', CLAUDE_VERIFY_TOOLS(ctx.cwd)],
-      write: ['--permission-mode', 'acceptEdits', '--allowedTools', CLAUDE_VERIFY_TOOLS(ctx.cwd)],
+      check: ['--permission-mode', 'default', '--disallowedTools', 'Edit,Write,MultiEdit,NotebookEdit', '--allowedTools', CLAUDE_VERIFY_TOOLS(ctx.cwd, ctx.verify)],
+      write: ['--permission-mode', 'acceptEdits', '--allowedTools', CLAUDE_VERIFY_TOOLS(ctx.cwd, ctx.verify)],
       yolo: ['--permission-mode', 'bypassPermissions'],
     }[mode]],
     parse(stdout) {
@@ -608,7 +690,7 @@ export function runAgent(agent, prompt, { cwd = process.cwd(), mode = 'read', ti
 
   if (runner.modes && !runner.modes.includes(mode)) return fail(`${runner.label} runs only in ${runner.modes.join(' or ')} mode here, not ${mode}: give it a writing task, or another agent the ${mode} work.`);
   if (resume && !runner.resumable) return fail(`${runner.label} cannot resume a session.`);
-  const ctx = { tmp: mkdtempSync(join(tmpdir(), 'headagent-run-')), model, effort, resume, cwd, images };
+  const ctx = { tmp: mkdtempSync(join(tmpdir(), 'headagent-run-')), model, effort, resume, cwd, images, verify: verifyCmds(manifest) };
   const args = runner.args(prompt, mode, ctx);
   const bin = runner.binFor?.(ctx) || runner.bin;
   const env = {

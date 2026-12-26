@@ -116,6 +116,13 @@
       "items": {
         "type": "string"
       }
+    },
+    "allowCommands": {
+      "type": "array",
+      "description": "More commands Claude Code members may run in check and write mode, besides the built-in tests and build tools (e.g. \"bazel test\"). Each is a command prefix; entries with shell operators are ignored.",
+      "items": {
+        "type": "string"
+      }
     }
   },
   "additionalProperties": true,
