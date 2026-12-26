@@ -18,7 +18,7 @@ import { appendMemory, bundlePath, ensureIgnored, parseMemory } from './bundle.j
 import { conversationIds, conversationRecap, conversationRel, readConversation, writeConversation } from './conversation.js';
 import { claimTask, completeTask, createTask, inbox, logOffset, readLogFrom, readState, releaseFiles, send, updateRun } from './bus.js';
 import { manifestOf, verdictOf } from './orchestrate.js';
-import { MODES, RUNNERS, SHELL_HINT, delegatePrompt, getRunner, installedAgents, runSteerable, steerMarker } from './runners.js';
+import { MODES, RUNNERS, SHELL_HINT, delegatePrompt, getRunner, installedAgents, runSteerable, steerMarker, stoppedAtRefusal } from './runners.js';
 import { readText, slugify, truncate, writeText } from './util/fs.js';
 import { applyPatch, createWorktree, diffStat, rebaseSnapshot, diffSince, isGitRepo, removeWorktree, snapshotCommit, worktreePatch } from './worktree.js';
 import { parseAgentSpec } from './spec.js';
@@ -1304,6 +1304,13 @@ async function runTask(root, { t, byKey, lead, timeoutMs, manifest, runId, emit,
       return requeueTask(t, `The human asked for a revision of this task:\n${notes}`, r.requeuedSeqs);
     }
     ({ ok, output, error, usage } = r);
+    // Stopped at a refused command (a build tool, the web) without doing the job: that is not done.
+    const refused = stoppedAtRefusal(r);
+    if (refused) {
+      ok = false;
+      error = `stopped at a refused command: ${refused}. Give the run more access (Conversation → /models → What agents may do), then continue.`;
+      send(root, { from: 'headagent', to: lead.name, kind: 'message', text: `${t.busId} is blocked: ${node.name} was refused ${refused} and stopped. The human can give the run more access with /models.`, data: { run: runId, task: t.busId, blocked: true } });
+    }
     if (r.session) t.session = r.session; // so you can talk to it about this task afterwards
     // Quality gates: a write task is done only when the gate commands pass where it worked. On a
     // failure the member gets the output and fixes it (in its session where the CLI can resume).

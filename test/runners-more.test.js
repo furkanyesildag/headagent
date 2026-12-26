@@ -112,3 +112,13 @@ test('thinking level: --effort for Claude Code, model_reasoning_effort for Codex
   assert.ok(!RUNNERS.codex.args('P', 'write', { effort: 'max', tmp }).includes('-c'), 'Codex has no "max"');
   assert.ok(!RUNNERS.copilot.args('P', 'read', { effort: 'high' }).includes('--effort'));
 });
+
+test('a member that stopped at a refused command has not done its task', async () => {
+  const { RUNNERS, stoppedAtRefusal } = await import('../src/runners.js');
+  const line = (j) => JSON.stringify({ type: 'result', subtype: 'success', result: 'xcodebuild requires approval, so I stopped.', session_id: 's', ...j });
+  const p = RUNNERS.claude.parse(line({ num_turns: 2, permission_denials: [{ tool_name: 'Bash', tool_input: { command: 'xcodebuild -version' } }] }));
+  assert.deepEqual([p.turns, p.denials], [2, [{ tool: 'Bash', input: { command: 'xcodebuild -version' } }]]);
+  assert.equal(stoppedAtRefusal({ ok: true, ...p }), 'xcodebuild -version');
+  assert.equal(stoppedAtRefusal({ ok: true, turns: 80, denials: p.denials, output: 'Built the app; all 40 tests pass.' }), null, 'a refusal along the way of real work is not a stop');
+  assert.equal(stoppedAtRefusal({ ok: true, turns: 2, output: 'Done.' }), null);
+});

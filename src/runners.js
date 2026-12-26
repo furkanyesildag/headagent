@@ -221,6 +221,16 @@ export function activityOf(agent, text) {
   return flattenActivity(activityTree(agent, text).items);
 }
 
+/**
+ * A run that stopped at a refused command instead of doing its job: it answered after a turn or
+ * two, and something it tried was refused. → the refused things in words, else null.
+ */
+export function stoppedAtRefusal(r) {
+  if (!r?.ok || !r.denials?.length) return null;
+  if (!(r.turns <= 3 || /\b(approv|permission|not allowed|refused|denied)/i.test(r.output || ''))) return null;
+  return [...new Set(r.denials.map((d) => (d.tool === 'Bash' ? String(d.input?.command || '').split('\n')[0].slice(0, 80) : d.tool)))].join(', ');
+}
+
 export const STEER_EVENT = 'headagent.steer';
 
 /** The line written into an agent's log when a steering message reaches it (shown inline in Activity). */
@@ -319,7 +329,7 @@ export const RUNNERS = {
       if (j.type && j.type !== 'result') return claudePartial(stdout); // stopped before its result line (steered or killed)
       // Out of turns: not a failure but an unfinished job; runSteerable continues the session.
       if (j.subtype === 'error_max_turns') return { output: pick(j, 'result', 'text') || '', incomplete: true, session: j.session_id, usage: usageOf(j) };
-      return { output: pick(j, 'result', 'text') ?? stdout.trim(), isError: Boolean(j.is_error), session: j.session_id, usage: usageOf(j) };
+      return { output: pick(j, 'result', 'text') ?? stdout.trim(), isError: Boolean(j.is_error), session: j.session_id, usage: usageOf(j), turns: j.num_turns, denials: (j.permission_denials || []).map((d) => ({ tool: d.tool_name, input: d.tool_input })) };
     },
   },
   codex: {
@@ -790,6 +800,7 @@ export function runAgent(agent, prompt, { cwd = process.cwd(), mode = 'read', ti
         ...(ok && (parsed.incomplete || hitStepLimit(parsed.output)) ? { incomplete: true } : {}),
         agent, ok, output: parsed.output || '', exitCode: code, durationMs: Date.now() - started,
         stderr: stderr.trim().slice(-4000), session: parsed.session || session || undefined, usage: parsed.usage, model,
+        ...(parsed.denials?.length ? { denials: parsed.denials } : {}), ...(parsed.turns != null ? { turns: parsed.turns } : {}),
         raw: stopped ? stdout.slice(-200_000) : undefined, ...(stopped ? { stopped: true } : {}),
         error: stopped ? 'Stopped' : timedOut ? `Timed out after ${Math.round(timeoutMs / 1000)}s` : ok ? undefined : (stderr.trim().split('\n').slice(-5).join('\n') || `exit code ${code}`),
       });
