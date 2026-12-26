@@ -271,7 +271,7 @@ test('skills from a folder: nested SKILL.md folders are found; on in a project, 
   cleanup();
   assert.match(skillsIndex(root), /\*\*api-style\*\*: How we name REST endpoints/);
   const prompt = planPrompt({ goal: 'g', lead: normalizeTeam({ lead: 'alpha', members: ['beta'] }), manifest: {}, skills: skillsIndex(root) });
-  assert.match(prompt, /say in its prompt which skill to follow/);
+  assert.match(prompt, /name in its prompt each skill that fits/);
   assert.match(prompt, /api-style/);
   assert.throws(() => skillsFrom('/no/such/place'), /doesn't look like a git URL/);
 });

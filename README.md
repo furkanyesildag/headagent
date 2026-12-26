@@ -351,7 +351,7 @@ A skill is a folder with a `SKILL.md` that teaches an agent one kind of job (the
 
 - **Where they come from:** headagent's own ten (grill-me, plan-first, tdd, systematic-debugging, code-review, security-review, refactor-safely, commit-and-pr, write-docs, performance-check), everything in your `~/.claude/skills`, `~/.agents/skills` and `~/.codex/skills`, or any folder or git repository (`a`; files are copied, nothing runs, and you can read each one first).
 - **Per project, per agent:** space turns a skill on and asks which agents use it: every agent, or only the ones you tick. It is kept in `.headagent/skills/`, copied where those agents look (`.claude/skills/` for Claude Code, `.agents/skills/` for the others) and listed in every agent file with who it is for.
-- **Used by the lead:** the plan names the skill a task should follow, and only members on the agents it is for are pointed at it.
+- **Used by the team:** a run also finds skills checked in anywhere in the repo and yours in `~/.claude/skills` and `~/.agents/skills`. Claude Code members get every one in their own Skill tool (as `repo:<name>`, through a plugin that lives only for the session), the other CLIs the SKILL.md path. The plan names each skill a task should follow, and only members on the agents it is for are pointed at it.
 - **Defaults:** the skills you pick on the first run are suggested in every project (`d` turns them on).
 
 ## Orchestration: agents working together

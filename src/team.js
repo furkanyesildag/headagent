@@ -22,7 +22,7 @@ import { HARD_TIMEOUT_MS, IDLE_TIMEOUT_MS, MODES, RUNNERS, SHELL_HINT, delegateP
 import { readText, slugify, truncate, writeText } from './util/fs.js';
 import { applyPatch, createWorktree, diffStat, rebaseSnapshot, diffSince, isGitRepo, removeWorktree, snapshotCommit, worktreePatch } from './worktree.js';
 import { parseAgentSpec } from './spec.js';
-import { skillsIndex } from './skills.js';
+import { claudePluginSkills, skillsIndex } from './skills.js';
 import { modeFor, normAccess, pendingAsks } from './approvals.js';
 import { spawn } from 'node:child_process';
 
@@ -186,6 +186,13 @@ function rosterText(lead, manifest) {
   }).join('\n');
 }
 
+// The bar every team works to: the best version of the thing, not the first one that works.
+export const QUALITY = {
+  plan: '- The bar is world-class, not "it works": plan what the best team in the world would ship. Cover the whole experience the goal touches, not only what it names: for something people use, that is the first run and onboarding, empty, loading and error states, accessibility, localization, performance and polish in every detail. Give every task acceptance criteria at that bar and say how the member proves them (build, tests, running it, screenshots). Nothing ships basic because nobody asked for more.',
+  member: 'The bar is world-class: do the best version of this task, the one a top product team would ship, not the minimal one that passes. Handle the edge cases, states and details that version needs, follow the skills that fit in full (read the SKILL.md and the files it points to), and prove it yourself by building, running and testing it. If something keeps you from that bar, say exactly what in your report; never report a shortcut as done.',
+  review: 'Judge against a world-class bar, not "it works". If any part is basic, unpolished, unverified, or misses what the best version would have (first run, empty, loading and error states, accessibility, the details), the verdict is CHANGES, with follow-up tasks that raise it.',
+};
+
 const PLAN_FORMAT = '```json\n{"tasks":[{"id":"t1","title":"Short imperative title","assignee":"<member name>","mode":"write","dependsOn":[],"prompt":"Complete, self-contained instructions with acceptance criteria and the files involved"}]}\n```';
 const PLAN_FORMAT_MODELS = '```json\n{"tasks":[{"id":"t1","title":"Short imperative title","assignee":"<member name>","model":"<one of that member\'s models, or leave it out>","mode":"write","dependsOn":[],"prompt":"Complete, self-contained instructions with acceptance criteria and the files involved"}]}\n```';
 
@@ -218,10 +225,11 @@ export function planPrompt({ goal, lead, manifest, iso, skills = '', memory = ''
     '- A member works on one of its tasks at a time, unless its line says it takes several at once: then give it as many independent tasks as it can take, and they run side by side.',
     '- mode is "read" for research/review/verification (the member may run tests but not edit files) and "write" for changes. Read-only members only get read tasks.',
     '- Prefer 2–6 tasks. Do not add a final review task — you review everything at the end yourself.',
+    QUALITY.plan,
     timePolicy(),
     ...(lead.members.some((m) => m.agent === 'screen') ? ['- The screen agent works on this machine\'s one screen, one task at a time, after the code it checks is written (dependsOn). Its prompt must say what to open (a URL, an app), how to start it if it is not running, what to do and what to verify; it reports what it saw.'] : []),
     ...(multi ? ['- Some members can run on several models. For their tasks, set "model" to the one that fits the work: a stronger model for hard or risky changes, a cheaper or faster one for simple, mechanical work. Leave it out to use the member\'s default.'] : []),
-    ...(skills ? ['', 'Skills in this repository (each a SKILL.md the members can read). When a task fits one, say in its prompt which skill to follow. A skill marked "for" some agents is only for members on those agents:', skills] : []),
+    ...(skills ? ['', 'Skills the members can use (each a SKILL.md; Claude Code members open them with their Skill tool, the others read the file). For every task, name in its prompt each skill that fits and tell the member to follow it in full. A skill marked "for" some agents is only for members on those agents:', skills] : []),
     '',
     'Reply with a short rationale, then exactly one JSON block in this format:',
     multi ? PLAN_FORMAT_MODELS : PLAN_FORMAT,
@@ -320,7 +328,8 @@ function memberPrompt({ task, node, lead, depResults, messages, isolated, skills
     depResults && `Results from the tasks yours depends on:\n\n${depResults}`,
     messages && `Messages for you on the team bus:\n\n${messages}`,
     `Team: lead ${lead.name} (${lead.agent}${lead.model ? ` · ${lead.model}` : ''}); teammates: ${team || 'none'}.`,
-    skills && `Skills in this repository you can use (read a SKILL.md before you follow it):\n${skills}`,
+    QUALITY.member,
+    skills && `Skills you can use. Follow the ones your task names in full, and any other that fits:\n${skills}`,
     memoryBlock(memory),
     isolated && 'You work in your own git worktree (a private copy of the repository as it is now). Edit files and run tests there as usual. Do not commit, branch or push: when you finish, headagent merges your changes into the main working tree.',
     'If the headagent MCP tools are available to you: use headagent_claim_files before editing files (another member may be working in parallel), headagent_send to tell a teammate something they need, and headagent_inbox to read replies.',
@@ -353,6 +362,7 @@ function reviewPrompt({ goal, lead, tasks, round, rounds, manifest, memory = '' 
     'If the goal comes with a <brief> agreed with the human, it is binding: every acceptance criterion in it must be met.',
     'If a command fails only because of your own sandbox (EPERM or "operation not permitted" when spawning processes or opening sockets, a denied command), say so: that is a limit of where you run, not a defect in the code. Judge it from the code, the tests\' source and the other evidence, and do not ask for changes because of it alone.',
     'The FIRST line of your reply must be exactly `VERDICT: APPROVE` or `VERDICT: CHANGES`.',
+    QUALITY.review,
     'Then write a short summary for the human: what was done, by whom, and anything left open.',
     'After the summary, add two notes for later, each inside its tags written literally as shown (not as headings). They are kept apart from your summary:',
     '<recap>\nThe whole conversation so far, not only this round, for whoever continues it later (you in a new session, or a teammate on another machine): what the human asked and what was decided, why, what was tried or rejected, what is still open, and the files that matter. Short bullet points, at most 25 lines, no code blocks. Keep what still holds from your earlier recap.\n</recap>',
@@ -881,6 +891,7 @@ async function steerableRun(root, { runId, node, sink, emit, task, sync, watch }
   const note = !opts.resume && (mode === 'yolo' || asks) ? ACCESS_NOTE[access] || '' : '';
   opts = {
     ...opts, mode,
+    ...(node.agent === 'claude' ? { skills: claudePluginSkills(root) } : {}),
     ...(node.agent === 'claude' && mode !== 'yolo' ? { approvals: { runId, node: node.name, task: task?.busId || null, waiting: () => pendingAsks(readState(root).runs?.[runId]).some((a) => a.node === node.name) } } : {}),
   };
   prompt += note;
@@ -1501,7 +1512,7 @@ export async function talkTo(root, { runId, name, text, mode = 'read', timeoutMs
   mkdirSync(join(root, '.headagent', 'runs', runId), { recursive: true });
   appendFileSync(path, `${JSON.stringify({ who: 'you', text, at: nowIso(), mode })}\n`);
   const digest = isLead ? conversationDigest(root, { ...rec, id: runId }) : '';
-  const opts = { cwd: root, busRoot: root, mode, timeoutMs, manifest, from: 'human', model: person.model || undefined, effort: person.effort || undefined, name: person.name, onOutput };
+  const opts = { cwd: root, busRoot: root, mode, timeoutMs, manifest, from: 'human', model: person.model || undefined, effort: person.effort || undefined, name: person.name, onOutput, ...(person.agent === 'claude' ? { skills: claudePluginSkills(root) } : {}) };
   const lets = decide && isLead;
   // Messages the lead had not seen yet (sent while the auditor checked, say) come with this one.
   if (isLead && rec.leadInbox?.length) { text = `${text}${inboxText(rec.leadInbox)}`; updateRun(root, runId, (x) => { x.leadInbox = null; }); }

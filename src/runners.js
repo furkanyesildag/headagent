@@ -7,10 +7,11 @@
 //   "agents": { "codex": { "command": ["codex", "exec", "--sandbox", "workspace-write", "{prompt}"], "output": "text" } }
 
 import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, isAbsolute, join, resolve as resolvePath } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { SKILL_PLUGIN } from './skills.js';
 
 /** headagent's own CLI: the screen agent runs as `node bin/headagent.js screen run`. */
 export const HEADAGENT_BIN = fileURLToPath(new URL('../bin/headagent.js', import.meta.url));
@@ -701,6 +702,23 @@ export function gateArgs(ctx, approvals) {
 }
 
 /**
+ * A session-only Claude Code plugin holding the repo's skills (linked, not copied), so Claude Code's
+ * own Skill tool loads them as `repo:<name>` the way it loads .claude/skills. skills: [{ name, dir }].
+ */
+export function skillPluginArgs(ctx, skills) {
+  const dir = join(ctx.tmp, 'skills-plugin');
+  mkdirSync(join(dir, '.claude-plugin'), { recursive: true });
+  mkdirSync(join(dir, 'skills'), { recursive: true });
+  writeFileSync(join(dir, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: SKILL_PLUGIN, description: 'Skills checked in to this repository, loaded by headagent' }));
+  for (const s of skills) {
+    if (!/^[a-z0-9][a-z0-9._-]{0,63}$/.test(s.name)) continue;
+    const to = join(dir, 'skills', s.name);
+    try { symlinkSync(s.dir, to, 'dir'); } catch { try { cpSync(s.dir, to, { recursive: true }); } catch { /* skip this one */ } }
+  }
+  return ['--plugin-dir', dir];
+}
+
+/**
  * How long an agent may take. A long build or test suite is work, not a hang: an agent is stopped
  * when its CLI has said nothing for a while (idle), and only after hours in all (hard limit).
  * A caller's own timeoutMs is the hard limit, and idle is never longer than it.
@@ -708,7 +726,7 @@ export function gateArgs(ctx, approvals) {
 export const HARD_TIMEOUT_MS = () => Number(process.env.HEADAGENT_TIMEOUT_MS || 3 * 3600_000);
 export const IDLE_TIMEOUT_MS = () => Number(process.env.HEADAGENT_IDLE_TIMEOUT_MS || 20 * 60_000);
 
-export function runAgent(agent, prompt, { cwd = process.cwd(), mode = 'read', timeoutMs = HARD_TIMEOUT_MS(), idleMs = IDLE_TIMEOUT_MS(), manifest = {}, from, onStart, model, name, busRoot, onOutput, onSession, resume, signal, asTool = false, images, effort, approvals = null } = {}) {
+export function runAgent(agent, prompt, { cwd = process.cwd(), mode = 'read', timeoutMs = HARD_TIMEOUT_MS(), idleMs = IDLE_TIMEOUT_MS(), manifest = {}, from, onStart, model, name, busRoot, onOutput, onSession, resume, signal, asTool = false, images, effort, approvals = null, skills = null } = {}) {
   const started = Date.now();
   const depth = currentDepth();
   const fail = (error) => Promise.resolve({ agent, ok: false, output: '', exitCode: null, durationMs: 0, stderr: '', error });
@@ -724,7 +742,9 @@ export function runAgent(agent, prompt, { cwd = process.cwd(), mode = 'read', ti
   const ctx = { tmp: mkdtempSync(join(tmpdir(), 'headagent-run-')), model, effort, resume, cwd, images, verify: verifyCmds(manifest) };
   // Asking the human works with Claude Code's own flags only (not a repo's custom command for it).
   const gated = Boolean(approvals?.runId) && agent === 'claude' && mode !== 'yolo' && !manifest.agents?.claude?.command;
-  const args = [...runner.args(prompt, mode, ctx), ...(gated ? gateArgs(ctx, { root: busRoot || cwd, ...approvals }) : [])];
+  // Claude Code loads the repo's skills through its Skill tool (only with its own flags, like the gate).
+  const withSkills = agent === 'claude' && skills?.length > 0 && !manifest.agents?.claude?.command;
+  const args = [...runner.args(prompt, mode, ctx), ...(gated ? gateArgs(ctx, { root: busRoot || cwd, ...approvals }) : []), ...(withSkills ? skillPluginArgs(ctx, skills) : [])];
   const bin = runner.binFor?.(ctx) || runner.bin;
   const env = {
     ...process.env,
