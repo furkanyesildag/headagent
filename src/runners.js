@@ -700,7 +700,15 @@ export function gateArgs(ctx, approvals) {
   return ['--mcp-config', file, '--permission-prompt-tool', GATE_TOOL];
 }
 
-export function runAgent(agent, prompt, { cwd = process.cwd(), mode = 'read', timeoutMs = 15 * 60_000, manifest = {}, from, onStart, model, name, busRoot, onOutput, onSession, resume, signal, asTool = false, images, effort, approvals = null } = {}) {
+/**
+ * How long an agent may take. A long build or test suite is work, not a hang: an agent is stopped
+ * when its CLI has said nothing for a while (idle), and only after hours in all (hard limit).
+ * A caller's own timeoutMs is the hard limit, and idle is never longer than it.
+ */
+export const HARD_TIMEOUT_MS = () => Number(process.env.HEADAGENT_TIMEOUT_MS || 3 * 3600_000);
+export const IDLE_TIMEOUT_MS = () => Number(process.env.HEADAGENT_IDLE_TIMEOUT_MS || 20 * 60_000);
+
+export function runAgent(agent, prompt, { cwd = process.cwd(), mode = 'read', timeoutMs = HARD_TIMEOUT_MS(), idleMs = IDLE_TIMEOUT_MS(), manifest = {}, from, onStart, model, name, busRoot, onOutput, onSession, resume, signal, asTool = false, images, effort, approvals = null } = {}) {
   const started = Date.now();
   const depth = currentDepth();
   const fail = (error) => Promise.resolve({ agent, ok: false, output: '', exitCode: null, durationMs: 0, stderr: '', error });
@@ -756,9 +764,21 @@ export function runAgent(agent, prompt, { cwd = process.cwd(), mode = 'read', ti
       child.kill('SIGTERM');
       setTimeout(() => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); }, 5000).unref();
     };
-    // While the agent waits for the human's answer to a question, its time does not run out.
-    const arm = (ms) => setTimeout(() => { let waiting = false; try { waiting = Boolean(approvals?.waiting?.()); } catch { /* best-effort */ } if (waiting) { timer = arm(60_000); return; } timedOut = true; kill(); }, ms);
-    let timer = arm(timeoutMs);
+    // The watchdog: stopped when silent for idleMs, or after timeoutMs in all. While the agent waits
+    // for the human's answer to a question, neither runs out.
+    const idle = Math.min(idleMs, timeoutMs);
+    let lastOutput = Date.now();
+    let paused = 0; // time spent waiting for the human
+    let tickAt = Date.now();
+    const timer = setInterval(() => {
+      const now = Date.now();
+      let waiting = false;
+      try { waiting = Boolean(approvals?.waiting?.()); } catch { /* best-effort */ }
+      if (waiting) { paused += now - tickAt; lastOutput = now; }
+      tickAt = now;
+      if (waiting || stopped || timedOut) return;
+      if (now - started - paused >= timeoutMs) { timedOut = 'hard'; kill(); } else if (now - lastOutput >= idle) { timedOut = 'idle'; kill(); }
+    }, Math.max(20, Math.min(15_000, Math.floor(idle / 10))));
     const onAbort = () => { if (!stopped) { stopped = true; kill(); } };
     if (signal?.aborted) onAbort(); else signal?.addEventListener('abort', onAbort, { once: true });
     const watchSession = (chunk) => {
@@ -775,12 +795,13 @@ export function runAgent(agent, prompt, { cwd = process.cwd(), mode = 'read', ti
     };
     child.stdout.on('data', (d) => {
       const s = String(d);
+      lastOutput = Date.now();
       stdout += s;
       watchSession(s);
       try { onOutput?.(s); } catch { /* a viewer must not stop the agent */ }
     });
-    child.stderr.on('data', (d) => { stderr += d; if (stderr.length > 200_000) stderr = stderr.slice(-100_000); });
-    const done = () => { clearTimeout(timer); signal?.removeEventListener('abort', onAbort); };
+    child.stderr.on('data', (d) => { lastOutput = Date.now(); stderr += d; if (stderr.length > 200_000) stderr = stderr.slice(-100_000); });
+    const done = () => { clearInterval(timer); signal?.removeEventListener('abort', onAbort); };
     child.on('error', (e) => {
       done();
       rmSync(ctx.tmp, { recursive: true, force: true });
@@ -802,7 +823,7 @@ export function runAgent(agent, prompt, { cwd = process.cwd(), mode = 'read', ti
         stderr: stderr.trim().slice(-4000), session: parsed.session || session || undefined, usage: parsed.usage, model,
         ...(parsed.denials?.length ? { denials: parsed.denials } : {}), ...(parsed.turns != null ? { turns: parsed.turns } : {}),
         raw: stopped ? stdout.slice(-200_000) : undefined, ...(stopped ? { stopped: true } : {}),
-        error: stopped ? 'Stopped' : timedOut ? `Timed out after ${Math.round(timeoutMs / 1000)}s` : ok ? undefined : (stderr.trim().split('\n').slice(-5).join('\n') || `exit code ${code}`),
+        error: stopped ? 'Stopped' : timedOut === 'idle' && idle < timeoutMs ? `Stopped: no output for ${Math.round(idle / 60_000) || 1} min (HEADAGENT_IDLE_TIMEOUT_MS)` : timedOut ? `Timed out after ${Math.round(timeoutMs / 1000)}s` : ok ? undefined : (stderr.trim().split('\n').slice(-5).join('\n') || `exit code ${code}`),
       });
     });
   });

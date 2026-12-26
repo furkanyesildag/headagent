@@ -122,3 +122,17 @@ test('a member that stopped at a refused command has not done its task', async (
   assert.equal(stoppedAtRefusal({ ok: true, turns: 80, denials: p.denials, output: 'Built the app; all 40 tests pass.' }), null, 'a refusal along the way of real work is not a stop');
   assert.equal(stoppedAtRefusal({ ok: true, turns: 2, output: 'Done.' }), null);
 });
+
+test('timeouts: a long job that keeps talking runs on; a silent one is stopped as idle', async () => {
+  const { runAgent } = await import('../src/runners.js');
+  const agent = (code) => ({ agents: { x: { command: [process.execPath, '-e', code] } } });
+  // 600 ms of work, a line every 50 ms: longer than the idle limit, never silent for it.
+  const talky = await runAgent('x', 'p', { manifest: agent('let n=0;const t=setInterval(()=>{console.log("tick",n);if(++n>12){clearInterval(t);console.log("built")}},50)'), idleMs: 300, timeoutMs: 5000 });
+  assert.equal(talky.ok, true, talky.error);
+  assert.match(talky.output, /built/);
+  const silent = await runAgent('x', 'p', { manifest: agent('setTimeout(()=>console.log("late"),3000)'), idleMs: 200, timeoutMs: 5000 });
+  assert.equal(silent.ok, false);
+  assert.match(silent.error, /no output for 1 min/);
+  const hard = await runAgent('x', 'p', { manifest: agent('setInterval(()=>console.log("."),20)'), idleMs: 5000, timeoutMs: 300 });
+  assert.match(hard.error, /Timed out after 0s/);
+});

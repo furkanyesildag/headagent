@@ -960,7 +960,7 @@ export function gateList(g) {
 const GATE_RETRIES = () => Math.max(0, Number(process.env.HEADAGENT_GATE_RETRIES ?? 1));
 
 /** Run one gate command in a folder: { ok, code, output } with the end of its output. */
-export function runGate(cmd, cwd, { timeoutMs = 10 * 60_000 } = {}) {
+export function runGate(cmd, cwd, { timeoutMs = Number(process.env.HEADAGENT_GATE_TIMEOUT_MS || 60 * 60_000) } = {}) {
   return new Promise((resolve) => {
     let out = '';
     let child;
