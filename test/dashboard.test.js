@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { newManifest, saveBundle } from '../src/bundle.js';
 import { latestRun } from '../src/bus.js';
 import { activityOf, activityTree, toolStep, verifyCmds } from '../src/runners.js';
-import { normalizeTeam, runTeam } from '../src/team.js';
+import { normalizeTeam, runTeam, timePolicy } from '../src/team.js';
 import { dashKey, renderDashboard, renderDetail, selectables, selKey, stripAnsi, treeFor } from '../src/tui.js';
 
 const FAKE = fileURLToPath(new URL('./fixtures/fake-agent.js', import.meta.url));
@@ -223,4 +223,17 @@ test('verify commands: build tools are allowed, the bundle can add its own, shel
   const cmds = verifyCmds({ allowCommands: ['bazel test', 'rm -rf / ; echo', 'make $(x)'], gates: ['npm run e2e'] });
   for (const c of ['xcodebuild', 'xcrun', 'xcodegen', 'swift build', './gradlew', 'bazel test', 'npm run e2e']) assert.ok(cmds.includes(c), c);
   assert.ok(!cmds.some((c) => /[;$]/.test(c)));
+});
+
+test('the lead is told the real time limits, so it does not invent tighter ones', () => {
+  const env = { ...process.env };
+  try {
+    delete process.env.HEADAGENT_IDLE_TIMEOUT_MS; delete process.env.HEADAGENT_TIMEOUT_MS;
+    const t = timePolicy();
+    assert.match(t, /20 minutes with no output/);
+    assert.match(t, /3 hours/);
+    assert.match(t, /Never write tighter time limits/);
+    process.env.HEADAGENT_TIMEOUT_MS = String(30 * 60_000);
+    assert.match(timePolicy(), /30 minutes in total/);
+  } finally { process.env = env; }
 });

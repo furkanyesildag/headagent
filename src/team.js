@@ -18,7 +18,7 @@ import { appendMemory, bundlePath, ensureIgnored, parseMemory } from './bundle.j
 import { conversationIds, conversationRecap, conversationRel, readConversation, writeConversation } from './conversation.js';
 import { claimTask, completeTask, createTask, inbox, logOffset, readLogFrom, readState, releaseFiles, send, updateRun } from './bus.js';
 import { manifestOf, verdictOf } from './orchestrate.js';
-import { MODES, RUNNERS, SHELL_HINT, delegatePrompt, getRunner, installedAgents, runSteerable, steerMarker, stoppedAtRefusal } from './runners.js';
+import { HARD_TIMEOUT_MS, IDLE_TIMEOUT_MS, MODES, RUNNERS, SHELL_HINT, delegatePrompt, getRunner, installedAgents, runSteerable, steerMarker, stoppedAtRefusal } from './runners.js';
 import { readText, slugify, truncate, writeText } from './util/fs.js';
 import { applyPatch, createWorktree, diffStat, rebaseSnapshot, diffSince, isGitRepo, removeWorktree, snapshotCommit, worktreePatch } from './worktree.js';
 import { parseAgentSpec } from './spec.js';
@@ -218,6 +218,7 @@ export function planPrompt({ goal, lead, manifest, iso, skills = '', memory = ''
     '- A member works on one of its tasks at a time, unless its line says it takes several at once: then give it as many independent tasks as it can take, and they run side by side.',
     '- mode is "read" for research/review/verification (the member may run tests but not edit files) and "write" for changes. Read-only members only get read tasks.',
     '- Prefer 2–6 tasks. Do not add a final review task — you review everything at the end yourself.',
+    timePolicy(),
     ...(lead.members.some((m) => m.agent === 'screen') ? ['- The screen agent works on this machine\'s one screen, one task at a time, after the code it checks is written (dependsOn). Its prompt must say what to open (a URL, an app), how to start it if it is not running, what to do and what to verify; it reports what it saw.'] : []),
     ...(multi ? ['- Some members can run on several models. For their tasks, set "model" to the one that fits the work: a stronger model for hard or risky changes, a cheaper or faster one for simple, mechanical work. Leave it out to use the member\'s default.'] : []),
     ...(skills ? ['', 'Skills in this repository (each a SKILL.md the members can read). When a task fits one, say in its prompt which skill to follow. A skill marked "for" some agents is only for members on those agents:', skills] : []),
@@ -225,6 +226,14 @@ export function planPrompt({ goal, lead, manifest, iso, skills = '', memory = ''
     'Reply with a short rationale, then exactly one JSON block in this format:',
     multi ? PLAN_FORMAT_MODELS : PLAN_FORMAT,
   ].join('\n');
+}
+
+/** What the lead may tell members about time: the real limits, so it never invents tighter ones. */
+export function timePolicy() {
+  const idle = Math.max(1, Math.round(IDLE_TIMEOUT_MS() / 60_000));
+  const hard = HARD_TIMEOUT_MS() / 3600_000;
+  const h = hard >= 1 ? `${+hard.toFixed(1)} hours` : `${Math.round(hard * 60)} minutes`;
+  return `- Time: a member is stopped only after ${idle} minutes with no output at all, or after ${h} in total. Long builds, full test runs and reading skills in full are fine. Never write tighter time limits, "skim only" or "skip the full tests" into a prompt to save time; ask for work done to the standard the goal needs.`;
 }
 
 /** Pull the task plan out of the lead's answer and make it valid for this roster. */
@@ -350,7 +359,7 @@ function reviewPrompt({ goal, lead, tasks, round, rounds, manifest, memory = '' 
     '<remember>\nDurable facts about this repository that any future work needs, one per line: how to run the tests, a convention, a pitfall. Not about this change, and nothing already in the project memory. Usually none: then write none.\n</remember>',
     ...(memory ? [memoryBlock(memory)] : []),
     round <= rounds
-      ? `If CHANGES, end (after the notes) with one JSON block of follow-up tasks for your team in the same format as before:\n${PLAN_FORMAT}`
+      ? `If CHANGES, end (after the notes) with one JSON block of follow-up tasks for your team in the same format as before:\n${PLAN_FORMAT}\n${timePolicy()}`
       : 'This was the last round: if anything is still wrong, list it clearly for the human instead.',
   ].join('\n');
 }
