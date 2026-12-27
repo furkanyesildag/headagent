@@ -153,11 +153,12 @@ const resultText = (c) => (typeof c === 'string' ? c : Array.isArray(c) ? c.map(
  * What an agent did, as a tree: its steps, and the sub-agents it started (Claude Code's Agent
  * tool), each with its own steps, state, tool count, tokens, time and summary. A sub-agent can
  * start sub-agents too. → { items: [{ kind: 'step', text } | { kind: 'sub', id, title, type,
- * prompt, status: running|done|failed, items, tools, tokens, ms, now, summary }] }
+ * prompt, status: running|done|failed, items, tools, tokens, ms, now, summary }], now }
+ * `now` says what it is busy with when no step shows it: thinking (and how much), or writing.
  */
 export function activityTree(agent, text) {
   const fn = ACTIVITY[agent];
-  const root = { items: [] };
+  const root = { items: [], now: '' };
   const subs = new Map();
   const newSub = (id, input = {}) => {
     const sub = { kind: 'sub', id, title: firstLine(input.description) || firstLine(input.prompt) || 'sub-agent', type: input.subagent_type || null, prompt: String(input.prompt || ''), status: 'running', items: [], tools: 0, tokens: 0, ms: 0, now: '', summary: '', report: '' };
@@ -179,6 +180,14 @@ export function activityTree(agent, text) {
     // headagent's own marker in a task log: someone steered the agent at this point (see steerMarker).
     if (e.type === STEER_EVENT) { root.items.push(step(`✉ ${e.from || 'human'}: ${firstLine(e.text)}`)); continue; }
     if (agent !== 'claude') { if (fn) for (const t of fn(e)) if (t) root.items.push(step(t)); continue; }
+    if (!e.parent_tool_use_id) {
+      const last = e.type === 'assistant' ? e.message?.content?.at(-1)?.type : null;
+      if (e.type === 'system' && e.subtype === 'thinking_tokens') root.now = `thinking · ${e.estimated_tokens >= 1000 ? `${(e.estimated_tokens / 1000).toFixed(1)}k` : e.estimated_tokens || 0} tokens so far`;
+      else if (e.type === 'system' && e.subtype === 'init') root.now = 'reading its task';
+      else if (last === 'tool_use') root.now = 'waiting for that to finish';
+      else if (last || e.type === 'user') root.now = 'writing the next step; a large file shows only once it is whole';
+      else if (e.type === 'result') root.now = '';
+    }
     if (e.type === 'assistant') {
       const box = into(e.parent_tool_use_id);
       for (const c of e.message?.content || []) {
@@ -216,6 +225,9 @@ export function flattenActivity(items) {
   }
   return out;
 }
+
+/** What an agent is busy with right now (see activityTree), or ''. */
+export const nowDoing = (agent, text) => activityTree(agent, text).now;
 
 /** Readable steps from a chunk of a CLI's raw output (JSONL). Unknown agents and plain text give []. */
 export function activityOf(agent, text) {

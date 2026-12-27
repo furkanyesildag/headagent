@@ -19,7 +19,7 @@ import { addCustomModel, modelsByAgent } from './models.js';
 import { isGitRepo } from './worktree.js';
 import { loadConfig, saveConfig } from './config.js';
 import { liveDashboard, snapshot } from './tui.js';
-import { activityOf, EFFORTS, interactiveResume } from './runners.js';
+import { activityOf, EFFORTS, interactiveResume, nowDoing } from './runners.js';
 import { findRun, hasRemote, isConversationFile, shipCount, shipRun, teamChanges } from './ship.js';
 import { menuScreen, renderMarkdown, textScreen, wrap } from './app.js';
 
@@ -636,6 +636,8 @@ export function interviewScreen(app, params) {
           ? [T.red(`The lead could not prepare the brief: ${st.error}`), '', T.muted('esc goes back.')]
           : [
             `${T.accent(spin(a))} ${T.bold(leadLabel)} ${st.answers.length ? 'is thinking about your answers' : 'is reading the repo and your goal'}  ${T.faint(`${secs}s`)}`,
+            ...(nowDoing(team.agent, st.raw) ? [T.muted(`  ${nowDoing(team.agent, st.raw)}`)] : []),
+            ...(st.answers.length ? [T.muted('  If your answers settle it, it writes the whole brief now: that can take a few minutes.')] : []),
             '',
             T.muted('It looks up facts itself and will only ask you the decisions, each with its recommended answer.'),
             '',

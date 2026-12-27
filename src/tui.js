@@ -94,7 +94,7 @@ export function treeFor(snap, agent, logName, readLog = () => null) {
   const hit = TREES.get(key);
   if (hit && hit.len === raw.length && hit.tail === raw.slice(-64)) return hit.tree;
   const parsed = activityTree(agent, raw);
-  const tree = parsed.items.length ? parsed : null; // null: output so far, but nothing step-by-step (the CLI reports at the end)
+  const tree = parsed.items.length || parsed.now ? parsed : null; // null: output so far, but nothing step-by-step (the CLI reports at the end)
   TREES.set(key, { len: raw.length, tail: raw.slice(-64), tree });
   if (TREES.size > 64) TREES.delete(TREES.keys().next().value);
   return tree;
@@ -448,6 +448,7 @@ export function renderDashboard(snap, { width = 100, height = 34, color = true, 
       if (free === 1) { lines.push(head ? more(what) : list.at(-1)); return; }
       lines.push(...(head ? [...list.slice(0, Math.max(0, free - 1)), more(what)] : [T.faint(`… ${list.length - free + 1} earlier`), ...list.slice(-(free - 1))]));
     };
+    const busyLine = (tree) => cut(`${T.yellow(SPIN[frame % SPIN.length])} ${T.muted(tree?.now || '')}`.trimEnd(), IW);
     const steps = (agent, logName, idle) => {
       const tree = readTree(agent, logName);
       if (tree === null) return [T.faint('(this CLI reports only when it finishes)')];
@@ -464,8 +465,9 @@ export function renderDashboard(snap, { width = 100, height = 34, color = true, 
       const latest = (run.tasks || []).filter((t) => t.assignee === focus.id && t.result).at(-1);
       if (!busy && latest) { lines.push(''); fit(report(latest, 'Last report'), { head: true, what: 'the rest of the report' }); }
       else {
-        fit(steps(n.agent, n.log, n.status === 'idle' || n.status === 'waiting' ? '(not started)' : '(nothing yet)'));
-        if (busy && lines.length < room) lines.push(T.yellow(SPIN[frame % SPIN.length]));
+        const all = steps(n.agent, n.log, n.status === 'idle' || n.status === 'waiting' ? '(not started)' : '(nothing yet)');
+        fit(busy ? all.slice(-Math.max(1, room - lines.length - 1)) : all);
+        if (busy && lines.length < room) lines.push(busyLine(readTree(n.agent, n.log)));
       }
     } else if (focus?.type === 'sub') {
       const n = run.nodes[focus.node] || {};
@@ -683,7 +685,7 @@ export function renderDetail(snap, sel, { width = 100, height = 34, color = true
     if (tree === null) body.push(T.faint('This CLI reports only when it finishes; its answer is under Overview.'));
     else if (!tree.items.length) body.push(T.faint('(nothing yet)'));
     else body.push(...treeLines(T, tree.items, { frame, expand: true }));
-    if (live) body.push(T.yellow(SPIN[frame % SPIN.length]));
+    if (live) body.push(`${T.yellow(SPIN[frame % SPIN.length])} ${T.muted(tree?.now || '')}`.trimEnd());
   };
   const subList = (agent, logName) => {
     const subs = (readTree(agent, logName)?.items || []).filter((x) => x.kind === 'sub');

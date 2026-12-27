@@ -6,12 +6,28 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { newManifest, saveBundle } from '../src/bundle.js';
 import { latestRun } from '../src/bus.js';
-import { activityOf, activityTree, toolStep, verifyCmds } from '../src/runners.js';
+import { activityOf, activityTree, nowDoing, toolStep, verifyCmds } from '../src/runners.js';
 import { normalizeTeam, runTeam, timePolicy } from '../src/team.js';
 import { dashKey, renderDashboard, renderDetail, selectables, selKey, stripAnsi, treeFor } from '../src/tui.js';
 
 const FAKE = fileURLToPath(new URL('./fixtures/fake-agent.js', import.meta.url));
 const j = (...events) => events.map((e) => JSON.stringify(e)).join('\n');
+
+test('activity: what an agent is busy with shows also before its first step', () => {
+  const init = { type: 'system', subtype: 'init' };
+  const think = { type: 'system', subtype: 'thinking_tokens', estimated_tokens: 11950 };
+  const tool = { type: 'assistant', message: { content: [{ type: 'tool_use', id: 'a', name: 'Bash', input: { command: 'npm test' } }] } };
+  const back = { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'a', content: 'ok' }] } };
+  assert.match(nowDoing('claude', j(init, think)), /thinking · 11\.9k|thinking · 12\.0k/);
+  assert.match(nowDoing('claude', j(init, think, tool)), /waiting for that/);
+  assert.match(nowDoing('claude', j(init, think, tool, back)), /writing the next step/);
+  assert.equal(nowDoing('claude', j(init, tool, back, { type: 'result', result: 'x' })), '');
+  const run = { id: 'r', goal: 'g', status: 'running', started: new Date().toISOString(), order: ['lead', 'm'], tasks: [{ id: 'T1', title: 't', assignee: 'm', status: 'running', log: 'l', deps: [], dependsOn: [] }],
+    nodes: { lead: { name: 'lead', agent: 'claude', depth: 0, prefix: '', label: 'claude', model: '', status: 'idle' }, m: { name: 'm', agent: 'claude', depth: 1, prefix: '└─ ', label: 'claude', model: '', status: 'working', task: 'T1 t', log: 'l' } } };
+  const out = stripAnsi([].concat(renderDashboard({ root: '/x', run, messages: [] }, { width: 150, height: 40, color: false, readLog: () => j(init, think) })).join('\n'));
+  assert.match(out, /thinking · 1/);
+  assert.doesNotMatch(out, /reports only when it finishes/);
+});
 
 test('activity: each CLI\'s stream becomes readable steps', () => {
   assert.deepEqual(activityOf('claude', j(
