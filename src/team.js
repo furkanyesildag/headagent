@@ -207,6 +207,8 @@ const memoryBlock = (memory) => (memory ? `<project-memory>\nFacts learned about
 
 /** What members decided in this run that the others build on: kept in the run, across turns. */
 const NOTES_KEPT = 60;
+/** The brief is what everyone works from, and tasks point to its sections: keep it whole. The cap is only against a runaway answer. */
+const BRIEF_MAX = 60_000;
 export const teamNotesText = (rec) => (rec?.teamNotes || []).map((n) => `- ${n.by}${n.task ? ` (${n.task})` : ''}: ${n.text}`).join('\n');
 const notesBlock = (notes) => (notes ? `<team-memory>\nWhat the team has decided and found out so far, by whom, oldest first. Build on it; where two notes disagree the later one holds. If you must go against one, say so in your report:\n${notes}\n</team-memory>` : '');
 
@@ -530,7 +532,7 @@ export function conversationDigest(root, rec) {
   // Task keys carry their turn: t1 (the goal), f2t1 (follow-up 2), f2a1t1 (its audit round).
   const tasksOf = (n) => turnTasks(rec, n);
   const out = [`Goal: ${truncate(rec.goal, 600)}`];
-  if (rec.brief) out.push(`\nBrief agreed with the human:\n${truncate(rec.brief, 2000)}`);
+  if (rec.brief) out.push(`\nBrief agreed with the human:\n${truncate(rec.brief, BRIEF_MAX)}`);
   // The recap as it is in the conversation file: the human may have edited it.
   const recap = conversationRecap(root, rec.id) || rec.recap;
   if (recap) out.push(`\nYour recap of the conversation, from the end of the last turn (${conversationRel(rec.id)}; the human may have edited it):\n${truncate(recap, 3000)}`);
@@ -688,7 +690,7 @@ async function teamTurn(root, { goal, team, rounds = 1, auditRounds = 1, timeout
       ...teamNodes(lead, manifest),
       audit: lead.auditor ? { status: 'pending', round: 0 } : null,
       tasks: [],
-      brief: brief ? truncate(brief, 8000) : null,
+      brief: brief ? truncate(brief, BRIEF_MAX) : null,
       baseSnapshot,
       team: lead,
       leadSession: leadSession || null,
@@ -1087,7 +1089,7 @@ function memberSession(root, runId, node, manifest, isolated) {
 /** The human's words for this turn, for every member: the goal, its brief, and the latest follow-up. */
 function requestText(rec) {
   const last = rec.followUps?.at(-1)?.text;
-  return [truncate(rec.goal || '', 4000), rec.brief && `Brief agreed with them:\n${truncate(rec.brief, 6000)}`, last && `They then asked for this, which is what the team works on now:\n${truncate(last, 3000)}`].filter(Boolean).join('\n\n');
+  return [truncate(rec.goal || '', 4000), rec.brief && `Brief agreed with them:\n${truncate(rec.brief, BRIEF_MAX)}`, last && `They then asked for this, which is what the team works on now:\n${truncate(last, 3000)}`].filter(Boolean).join('\n\n');
 }
 
 /** A failure that comes from the session, not the task: it would fail every task that continues it. */

@@ -94,6 +94,15 @@ test('the team shares one memory: decisions reach members who do not depend on t
   assert.deepEqual(back.teamNotes[0], { by: 'beta', task: 'T1', text: 'accent=#ff5500' });
 });
 
+test('a long brief reaches every member whole', async () => {
+  const { root, put, prompts } = repo();
+  put('plan.json', { tasks: [two.tasks[0]] });
+  const brief = `# Brief\n${'detail '.repeat(3000)}\n## Acceptance\nthe very last line`;
+  const { runId } = await runTeam(root, { goal: 'G', team: team(), rounds: 0, brief });
+  assert.match(prompts('beta')[0], /the very last line/);
+  assert.match(readState(root).runs[runId].brief, /the very last line/);
+});
+
 test('gate output: the compiler errors come first, page-long command lines are cut', () => {
   const out = gateOutput(['A.swift:3:5: error: no such member', ...Array(60).fill('note'), `swift-frontend ${'x'.repeat(9000)}`].join('\n'));
   assert.match(out, /^A\.swift:3:5: error: no such member/);
