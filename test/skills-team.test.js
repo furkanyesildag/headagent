@@ -66,6 +66,8 @@ test('the Claude Code plugin links the skills and is removed without touching th
 test('every prompt carries the world-class bar', () => {
   assert.match(QUALITY.plan, /world-class/);
   assert.match(QUALITY.plan, /onboarding/);
+  assert.match(QUALITY.plan, /Do NOT add features/, 'depth, not a longer list');
+  assert.match(QUALITY.plan, /proof in proportion/);
   assert.match(QUALITY.member, /never report a shortcut as done/);
   assert.match(QUALITY.review, /the verdict is CHANGES/);
 });
