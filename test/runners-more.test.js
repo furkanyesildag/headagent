@@ -126,8 +126,9 @@ test('a member that stopped at a refused command has not done its task', async (
 test('timeouts: a long job that keeps talking runs on; a silent one is stopped as idle', async () => {
   const { runAgent } = await import('../src/runners.js');
   const agent = (code) => ({ agents: { x: { command: [process.execPath, '-e', code] } } });
-  // 600 ms of work, a line every 50 ms: longer than the idle limit, never silent for it.
-  const talky = await runAgent('x', 'p', { manifest: agent('let n=0;const t=setInterval(()=>{console.log("tick",n);if(++n>12){clearInterval(t);console.log("built")}},50)'), idleMs: 300, timeoutMs: 5000 });
+  // 2 s of work, a line every 100 ms: longer than the idle limit, never silent for it (with room for
+  // a busy machine to start Node).
+  const talky = await runAgent('x', 'p', { manifest: agent('let n=0;const t=setInterval(()=>{console.log("tick",n);if(++n>20){clearInterval(t);console.log("built")}},100)'), idleMs: 1500, timeoutMs: 5000 });
   assert.equal(talky.ok, true, talky.error);
   assert.match(talky.output, /built/);
   const silent = await runAgent('x', 'p', { manifest: agent('setTimeout(()=>console.log("late"),3000)'), idleMs: 200, timeoutMs: 5000 });
