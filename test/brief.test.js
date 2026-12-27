@@ -160,3 +160,10 @@ test('runBrief: a changed earlier answer sends the lead the new answers', async 
   assert.match(b.brief, /Decisions: empty string[^|]* \| no \| no cap/);
   assert.match(grillPrompt({ goal: 'g', lead, manifest, history: [], revised: true }), /went back and changed earlier answers/);
 });
+
+test('the interview starts from the idea, and the brief carries it to the team', () => {
+  const p = grillPrompt({ goal: 'an app', lead: normalizeTeam({ lead: 'claude', members: ['claude'] }), manifest: {} });
+  assert.match(p, /first round is about the idea/);
+  assert.match(p, /two or three genuinely different concepts/);
+  assert.match(p, /the idea: the concept, its feel/);
+});

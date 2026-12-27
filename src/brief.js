@@ -29,6 +29,7 @@ export function grillPrompt({ goal, lead, manifest, history = [], round = 1, max
     'Study the repository yourself first (read-only: do not modify files). Facts that the code, docs, config or git history can answer are your job: never ask the human for them.',
     SHELL_HINT,
     'Decisions are the human\'s: choices where reasonable people could differ and the answer changes what gets built — scope, behaviour in edge cases, interfaces and names, compatibility, dependencies, how it is tested, what "done" means.',
+    'When the goal is something people will see or use, the first round is about the idea, before any technical question. Bring your own: think as the best product designer you know would, and offer two or three genuinely different concepts as the options of one question (each in a sentence or two: the central idea, how it feels, the one detail people would remember), with the one you believe in as your recommendation. Think bigger than the request where that makes it better, and ask about the bold additions too, so the human chooses them with you. Skip this for a fix, a refactor or anything with no such choice.',
     'Treat the open decisions as a tree: some only make sense once others are settled. In each round ask only decisions whose prerequisites are already settled, never two questions where the answer to one could change the other.',
     `Ask at most ${MAX_QUESTIONS} questions in a round, the most consequential first. For each, give your recommended answer, and word the question so that accepting your recommendation is the natural "yes". Skip anything that does not change the outcome.`,
     history.length ? `\n<answers-so-far>\n${qaText(history)}\n</answers-so-far>` : '',
@@ -41,7 +42,7 @@ export function grillPrompt({ goal, lead, manifest, history = [], round = 1, max
     'Reply with exactly one JSON block, either questions:',
     '```json\n{"questions":[{"id":"q1","title":"short title","question":"the question, with the options when there are some","options":["option A","option B"],"recommended":"your recommended answer"}]}\n```',
     'or the finished brief:',
-    '```json\n{"done":true,"brief":"Markdown: the goal restated precisely; the decisions (with the human\'s answers); acceptance criteria as a checklist the work can be verified against; what is out of scope."}\n```',
+    '```json\n{"done":true,"brief":"Markdown: the goal restated precisely; for something people see or use, the idea: the concept, its feel, look and voice, and the details that make it special, concrete enough that every member makes the same thing; the decisions (with the human\'s answers); acceptance criteria as a checklist the work can be verified against; what is out of scope."}\n```',
   ].filter((l) => l !== '').join('\n');
 }
 
