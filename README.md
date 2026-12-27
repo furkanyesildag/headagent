@@ -88,9 +88,10 @@ headagent doctor                     # what's installed, what's connected, what 
 cd your-repo
 headagent init                       # import CLAUDE.md, AGENTS.md, Cursor/Copilot/Windsurf/Antigravity rules → .headagent/
 
-headagent                            # the app: 1 start a team · 2 watch · 3 runs · 4 agents · 5 quick task · 6 hand off · 7 rules · 8 settings · 9 demo
+headagent                            # the app: 1 start something · 2 watch · 3 runs · 4 agents · 5 quick task · 6 hand off · 7 rules · 8 settings · 9 demo
 
 # or all in one line:
+headagent solo "Build the onboarding: three screens and an empty state"   # one agent does it all, a second one looks once
 headagent team "Add rate limiting with tests and docs" \
   --lead claude@claude-fable-5-2 \
   --members backend=codex@gpt-6-luna,frontend=antigravity@gemini-4-hydrogen-medium,docs=opencode@ollama/qwen2.5-coder:14b \
@@ -178,6 +179,12 @@ The Gemini CLI runner follows its official headless docs but hasn't been run for
 The runners for Copilot CLI, Grok Build, Qwen Code, Kiro, Cline and Goose follow each CLI's published headless docs. CI does not run them against the real CLIs, so if a flag changes, override it with a [custom runner](#custom-runners) and please open an issue. Grok Build, Kiro, Cline and Goose have no per-command allow-list in headless mode, so for them **write mode approves every tool** (the same as yolo). Use `--worktrees` to keep their changes in a separate checkout. Goose has no read-only headless mode, so it only gets write tasks, and the lead's read tasks go to another member.
 
 **OpenRouter, Ollama and other model providers.** Any provider an agent's CLI supports works as a team member. With OpenCode: `opencode@openrouter/anthropic/claude-sonnet-5-6` (set `OPENROUTER_API_KEY`), `opencode@ollama/qwen2.5-coder:14b` locally. Goose, Cline and Qwen Code have their own OpenRouter providers too; set them up in that CLI and pass the model with `@model`.
+
+## One maker, one critic: the default
+
+`headagent solo "<what you want>"` (and the app, unless you add helpers) gives the whole job to **one agent in one session, in your own words**, the way you would in its own CLI. No lead rewrites the request and nothing is split. When it is done, a second agent that took no part (a cheaper model) opens the result, looks at it **once** and says what is weak; the maker fixes that in the same session. Small changes and questions skip the second look, `--audit none` turns it off, and what you say next continues the same session.
+
+Use it for an app, a design or a feature that should feel made by one hand. Use a team for work that splits into independent parts, or to mix agents from several vendors.
 
 ## Teams: one lead, any models
 

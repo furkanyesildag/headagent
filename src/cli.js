@@ -46,6 +46,7 @@ const HELP = [
   row('headagent', 'the app: start a team, watch runs, ship them, check your agents — press a number, ? for the guide'),
   row('headagent help <topic>', 'a page of the guide, e.g. headagent help models (all topics are listed at the bottom)'),
   row('headagent team "<goal>"', 'the same in one line', '--lead claude@claude-fable-5-2 --members codex@gpt-6-luna,antigravity:tests --audit auto --worktrees'),
+  row('headagent solo "<what you want>"', 'one agent does the whole job in one session, from your words; a second one looks at the result once', '--lead claude@opus · --audit none (no second look) · --grill (asks first) · --access full'),
   row('headagent top', 'watch a run: org chart, tasks, live activity; ↑↓ + Enter to look inside, m to message a working agent', '--replay <run> · --demo · --once'),
   row('headagent team --demo', 'a simulated run, no agents or API calls needed'),
   row('headagent continue ["<what next>"]', 'pick up a conversation where you left off: the same lead (it remembers) and team', '--run <id> · --list · no text: open it in the app'),
@@ -106,7 +107,7 @@ const HELP = [
 ].join('\n');
 
 // `headagent <command> --help` opens the guide page about that command.
-const HELP_TOPIC = { screen: 'screen', continue: 'after', team: 'team', top: 'dashboard', steer: 'dashboard', ship: 'after', relay: 'quick', delegate: 'quick', fanout: 'quick', switch: 'handoff', handoff: 'handoff', resume: 'handoff', sessions: 'handoff', init: 'rules', sync: 'rules', check: 'rules', import: 'rules', remember: 'rules', setup: 'mcp', mcp: 'mcp', onboard: 'start', doctor: 'trouble' };
+const HELP_TOPIC = { screen: 'screen', continue: 'after', team: 'team', solo: 'team', top: 'dashboard', steer: 'dashboard', ship: 'after', relay: 'quick', delegate: 'quick', fanout: 'quick', switch: 'handoff', handoff: 'handoff', resume: 'handoff', sessions: 'handoff', init: 'rules', sync: 'rules', check: 'rules', import: 'rules', remember: 'rules', setup: 'mcp', mcp: 'mcp', onboard: 'start', doctor: 'trouble' };
 
 async function printTopic(id) {
   const t = topic(id);
@@ -126,7 +127,7 @@ async function printTopic(id) {
 
 function parseArgs(argv) {
   const args = { _: [] };
-  const bools = new Set(['live', 'force', 'dry-run', 'stdout', 'short', 'all', 'no-git', 'setup', 'help', 'version', 'json', 'print', 'no-launch', 'loop', 'peek', 'follow', 'failed', 'no-ui', 'demo', 'once', 'worktrees', 'no-grill', 'pr', 'push', 'stay', 'no-draft', 'revise', 'list', 'approve-plan', 'cancel', 'voice', 'no-stream', 'open']);
+  const bools = new Set(['live', 'force', 'dry-run', 'stdout', 'short', 'all', 'no-git', 'setup', 'help', 'version', 'json', 'print', 'no-launch', 'loop', 'peek', 'follow', 'failed', 'no-ui', 'demo', 'once', 'worktrees', 'no-grill', 'pr', 'push', 'stay', 'no-draft', 'revise', 'list', 'approve-plan', 'cancel', 'voice', 'no-stream', 'open', 'solo', 'grill']);
   const optional = new Set(['branch']); // --branch alone, or --branch <name>
   const alias = { h: 'help', v: 'version', n: 'dry-run', f: 'follow' };
   for (let i = 0; i < argv.length; i++) {
@@ -408,6 +409,13 @@ const COMMANDS = {
     if (!args.loop) console.log(done.length ? `${green('✓')} ${done.length} task(s) processed.` : dim(`No open tasks for ${agent}.`));
   },
 
+  /** One agent does the whole job, from your words, in one session; a critic looks at the result once. */
+  async solo(args, cwd) {
+    if (args.members) throw new Error('solo is one agent on the whole job. For several, use: headagent team "<goal>" --members …');
+    if (!args._.join(' ') && !args['dry-run']) throw new Error('Usage: headagent solo "<what you want>" [--lead claude@opus] [--audit none] [--access full]');
+    return COMMANDS.team({ ...args, solo: true, 'no-grill': args.grill ? undefined : true }, cwd);
+  },
+
   async team(args, cwd) {
     if (args.demo) return runDemo();
     let goal = args._.join(' ');
@@ -416,16 +424,16 @@ const COMMANDS = {
     budgetArg(args); // a bad --budget fails now, not after the lead's questions
     let worktrees = Boolean(args.worktrees);
     let grill = interactive && !args['no-grill'];
-    if (!goal && interactive && !args['dry-run'] && !args.lead && !args.members && !args.team) {
+    if (!goal && interactive && !args['dry-run'] && !args.lead && !args.members && !args.team && !args.solo) {
       const config = loadConfig();
       const w = await startWizard(cwd, { config, header: !args.fromApp });
       if (!w) { console.log(dim('Not started.')); return; }
       ({ goal, team, worktrees, grill } = w);
-    } else team = resolveTeam(cwd, { team: args.team, lead: args.lead, members: args.members, audit: args.audit });
+    } else team = resolveTeam(cwd, { team: args.team, lead: args.lead, members: args.members, audit: args.audit, solo: args.solo });
     const manifest = manifestOf(cwd);
     if (args['dry-run'] || !goal) {
       console.log(`${bold('Team')}\n${orgChart(team, manifest, tty ? T : null)}`);
-      if (!goal) console.log(`\n${dim('Run it:')} ${cyan('headagent team "<goal>"')}  ${dim('· watch from another terminal with')} ${cyan('headagent top')}`);
+      if (!goal) console.log(`\n${dim('Run it:')} ${cyan(`headagent ${team.solo ? 'solo' : 'team'} "<goal>"`)}  ${dim('· watch from another terminal with')} ${cyan('headagent top')}`);
       return;
     }
     const rounds = args.rounds === undefined ? 1 : Number(args.rounds);
@@ -987,7 +995,7 @@ async function watchTeamJob(cwd, args, { team, manifest, interactive, start }) {
     }
     if (e.type === 'plan-approval' && e.phase !== 'pending') console.log(`${e.phase === 'approved' ? green('✓') : e.phase === 'cancelled' ? yellow('■') : cyan('↻')} plan ${e.phase}${e.text ? dim(`: ${e.text}`) : ''}`);
     if (e.type === 'budget') console.log(`${yellow('!')} budget reached ($${e.costUsd.toFixed(2)} of $${e.budgetUsd.toFixed(2)}): ${e.skipped} task(s) not started`);
-    if (e.type === 'audit' && e.phase === 'start') console.log(`${cyan('◎')} ${bold(e.auditor)} auditing the lead's result${e.round > 1 ? ' again' : ''}`);
+    if (e.type === 'audit' && e.phase === 'start') console.log(`${cyan('◎')} ${bold(e.auditor)} ${team.solo ? 'looks at the result' : 'auditing the lead\'s result'}${e.round > 1 ? ' again' : ''}`);
     if (e.type === 'audit' && e.phase === 'end') console.log(`${e.verdict === 'APPROVE' ? green('✓') : e.ok ? yellow('!') : red('✗')} ${bold(e.auditor)} ${e.verdict || (e.ok ? 'no verdict' : 'failed')}`);
     if (e.type === 'steer') for (const s of e.steers) console.log(`${cyan(s.revise ? '↺' : '✉')} ${bold(e.agent)}${e.task ? dim(` ${e.task}`) : ''} ${dim(`${s.from}:`)} ${s.text} ${dim(s.revise ? '(re-queued for a revision)' : e.how === 'resume' ? '(resumed its session)' : '(restarted with it)')}`);
     if (e.type === 'task' && e.phase === 'start') console.log(`${cyan('▶')} ${e.task.busId} ${bold(e.member)}${e.task.model ? dim(` on ${e.task.model}`) : ''} ${dim(`(${e.task.mode})`)} ${e.task.title}`);

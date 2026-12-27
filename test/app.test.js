@@ -6,6 +6,9 @@ import { test } from 'node:test';
 import { App, homeScreen, listRuns, renderMarkdown, sessionTitle } from '../src/app.js';
 import { stripAnsi, theme } from '../src/theme.js';
 
+// Never the real config of whoever runs the tests.
+process.env.HEADAGENT_HOME = mkdtempSync(join(tmpdir(), 'headagent-app-home-'));
+
 function fakeApp(cols = 120, rows = 30, extra = {}) {
   const root = mkdtempSync(join(tmpdir(), 'headagent-app-'));
   const runs = join(root, '.headagent', 'runs');
@@ -51,7 +54,7 @@ test('app: every screen fits the terminal, at several sizes', () => {
 
 test('app: numbers jump, enter opens, esc goes back, q quits; actions call the commands', async () => {
   const { app, calls, screen, keys } = fakeApp();
-  assert.match(screen(), /1 {2}Start a team run[\s\S]*9 {2}Try the demo/);
+  assert.match(screen(), /1 {2}Start something[\s\S]*9 {2}Try the demo/);
   keys('3');
   assert.match(screen(), /Home › Conversations/);
   assert.match(screen(), /APPROVED .*Add a pad helper/);
@@ -85,8 +88,8 @@ test('app: numbers jump, enter opens, esc goes back, q quits; actions call the c
   await new Promise((r) => setTimeout(r, 10));
   assert.deepEqual(calls.at(-1), ['team', { _: [], demo: true }]);
   keys('1');
-  assert.match(screen(), /Home › New team run/);
-  assert.match(screen(), /What should the team do\?/);
+  assert.match(screen(), /Home › New run/);
+  assert.match(screen(), /What do you want done\?/);
   for (const c of 'Add x') keys(c);
   assert.match(screen(), /Add x/);
   keys('q');
@@ -124,7 +127,7 @@ test('guide: help <topic> prints a page; <command> --help opens its page; ? in t
   assert.equal(models.status, 0);
   assert.match(models.stdout, /Several models for one member/);
   assert.match(models.stdout, /press m on a member/);
-  assert.match(run('team', '--help').stdout, /How a team run works/);
+  assert.match(run('team', '--help').stdout, /How a run works/);
   assert.match(run('help').stdout, /headagent help <topic>[\s\S]*skills\s+Skills/);
   assert.equal(run('help', 'nope').status, 2);
   const { TOPICS } = await import('../src/guide.js');

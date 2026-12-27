@@ -80,10 +80,13 @@
       "additionalProperties": {
         "type": "object",
         "required": [
-          "lead",
-          "members"
+          "lead"
         ],
         "properties": {
+          "solo": {
+            "type": "boolean",
+            "description": "One maker: the lead does the whole job itself in one session, with no members; the auditor, if any, looks at the result once."
+          },
           "lead": {
             "$ref": "#/$defs/member"
           },

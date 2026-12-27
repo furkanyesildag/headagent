@@ -19,6 +19,7 @@ const reviews = Number(read('reviews', '0'));
 const role = (prompt.match(/Your role: ([^.]+)\./) || [])[1] || '-';
 const started = Date.now();
 if (state) appendFileSync(join(state, 'calls.log'), `${name}|${process.env.HEADAGENT_AGENT}|${process.env.HEADAGENT_DEPTH}|${role}|${model}\n`);
+if (state) appendFileSync(join(state, 'prompts.log'), `${JSON.stringify({ who: process.env.HEADAGENT_AGENT, session, prompt })}\n`);
 if (state) appendFileSync(join(state, 'cwd.log'), `${process.env.HEADAGENT_AGENT}|${process.cwd()}|${process.env.HEADAGENT_ROOT}\n`);
 // "FAKE_WRITE path content" in the prompt: write that file in the current directory (like an agent editing).
 for (const [, f, c] of prompt.matchAll(/FAKE_WRITE (\S+) (\S+)/g)) writeFileSync(join(process.cwd(), f), `${c}\n`);
@@ -63,6 +64,10 @@ else if (prompt.includes('reached your step limit')) {
   const section = prompt.split('Messages that arrived while you were working:')[1].split('What you had reported')[0];
   const msgs = [...section.matchAll(/^- (\S+): (.+)$/gm)].map((m) => `${m[1]}: ${m[2]}`);
   out(`restarted with steering: ${msgs.join(' | ')}`);
+} else if (prompt.includes('Look at the result with fresh eyes')) {
+  // Critic of a one-maker run: what the test wants it to say, or that all is fine.
+  if (read('critic', '') === 'fail') { process.stderr.write('boom\n'); process.exit(3); }
+  out(read('critic', 'VERDICT: APPROVE\nSEEN: the result'));
 } else if (prompt.includes('INDEPENDENT AUDITOR')) {
   // Auditor: rejects once if audit-changes exists, then approves.
   const audits = Number(read('audits', '0'));

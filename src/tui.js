@@ -547,8 +547,8 @@ export function renderDashboard(snap, { width = 100, height = 34, color = true, 
 
   // ---- key bar
   const endMsg = run?.ended
-    ? run.status === 'approved' ? T.green(run.audit?.status === 'APPROVE' ? 'Lead approved the result, and the auditor agreed.' : 'Lead approved the result.')
-      : run.status === 'audit-rejected' ? T.red('The auditor rejected the result: see the report.') : T.yellow(`Run ${run.status}.`)
+    ? run.status === 'approved' ? T.green(run.team?.solo ? 'Done, and the second look found nothing to fix.' : run.audit?.status === 'APPROVE' ? 'Lead approved the result, and the auditor agreed.' : 'Lead approved the result.')
+      : run.status === 'audit-rejected' ? T.red('The auditor rejected the result: see the report.') : run.team?.solo && run.status === 'done' ? T.green(run.audit?.status === 'FIXED' ? 'Done: what the second look found was fixed.' : 'Done.') : T.yellow(`Run ${run.status}.`)
     : '';
   const canSteer = interactive && steer && steerTarget(snap, sel);
   const canRevise = interactive && steer && reviseTarget(snap, sel);

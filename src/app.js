@@ -458,7 +458,7 @@ export function homeScreen() {
           preview: (a, w) => conversationPreview(a, last, w),
           run: (a) => openConversation(a, { runId: last.id, record: last }),
         }] : []),
-        { key: '1', label: 'Start a team run', hint: 'Type a goal, pick a lead and a team; the lead asks you first, then plans, delegates and reviews.', preview: previewStart, run: (a) => a.push(newRunScreen(a)) },
+        { key: '1', label: 'Start something', hint: 'Say what you want. One agent does the whole job, a second one looks at the result once; or add helpers and it leads a team.', preview: previewStart, run: (a) => a.push(newRunScreen(a)) },
         { key: '2', label: 'Watch', badge: active ? T.yellow('● running') : '', hint: 'The live dashboard: org chart, tasks, what each agent is doing. ↑↓ + Enter inside to look closer.', preview: previewWatch, run: (a) => { if (active) { const { ctl } = openConversation(a, { runId: active.id, record: active }); return ctl.watch(a); } const last = listRuns(a.cwd)[0]; return last ? openConversation(a, { runId: last.id, record: last }) : a.say(a.T.yellow('No team runs here yet: start one with 1.')); } },
         { key: '3', label: 'Conversations', badge: runs.length ? T.muted(`${runs.length}`) : '', hint: 'Every team run is a conversation you can come back to: continue it with more work or changes, talk to its agents, read the report, ship it.', preview: previewRuns, run: (a) => a.push(runsScreen()) },
         { key: '4', label: 'Agents', badge: T.muted(`${agents.length} found`), hint: 'Which agent CLIs are on this machine, their models, how to sign in, connecting headagent over MCP.', preview: previewAgents, run: (a) => a.push(agentsScreen()) },
@@ -477,11 +477,11 @@ function previewStart(app, w) {
   const agents = (app.data.agents() || []).filter((a) => a.installed);
   const steps = [
     ['goal', 'type what you want'],
-    ['lead', 'plans, assigns and reviews'],
-    ['team', 'who builds it'],
-    ['auditor', 'a second opinion on the lead'],
-    ['options', 'worktrees · questions first'],
-    ['go', 'the lead asks, then plans'],
+    ['maker', 'does the whole job'],
+    ['helpers', 'nobody, or a team it leads'],
+    ['critic', 'one look at the result'],
+    ['options', 'what it may do · questions first'],
+    ['go', 'it starts'],
   ];
   return [
     ...steps.map(([label, hint], i) => `  ${T.accent(`${i + 1}`)}  ${T.bold(label)}  ${T.muted(hint)}`),
@@ -489,7 +489,7 @@ function previewStart(app, w) {
     T.bold('On this machine'),
     ...agents.map((a) => `  ${T.green('●')} ${T.fg(VENDORS[a.id] || PALETTE.text)(a.label)}`),
     '',
-    ...wrap('Tip: give the lead a strong model and the members cheaper or local ones. The lead reviews every diff, and an auditor from another vendor can check the lead.', w).map((l) => T.muted(l)),
+    ...wrap('Tip: one maker on a strong model is best for an app, a design or a feature. Add helpers for work that splits into independent parts, or to mix agents from several vendors.', w).map((l) => T.muted(l)),
   ];
 }
 
@@ -555,7 +555,7 @@ function conversationPreview(app, r, w) {
 function runsScreen() {
   return listScreen({
     title: 'Conversations',
-    empty: 'No conversations in this repo yet. Start a team run from Home → 1.',
+    empty: 'No conversations in this repo yet. Start one from Home → 1.',
     rows: (app) => [...(app.data.runs() || []).map((r) => {
       const { T } = app;
       const agents = [...new Set(Object.values(r.nodes || {}).map((n) => n.agent))];
@@ -789,7 +789,7 @@ export async function runApp(cwd, opts = {}) {
   // First run: after the agents are set up, pick a look, then your skills, then home.
   if (opts.firstRun) {
     app.push(homeScreen());
-    app.push(lookScreen(app, { first: true, onDone: (a) => { a.pop(); a.push(skillsScreen(a, { defaults: true, first: true, onDone: (b) => { b.pop(); b.say(b.T.green('✓ all set. Press 1 to start a team run.')); } })); } }));
+    app.push(lookScreen(app, { first: true, onDone: (a) => { a.pop(); a.push(skillsScreen(a, { defaults: true, first: true, onDone: (b) => { b.pop(); b.say(b.T.green('✓ all set. Press 1 to start.')); } })); } }));
   }
   // `headagent continue`: straight into that conversation, with Home behind it.
   if (opts.openRun && !opts.firstRun) {
