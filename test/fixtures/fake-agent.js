@@ -19,6 +19,7 @@ const reviews = Number(read('reviews', '0'));
 const role = (prompt.match(/Your role: ([^.]+)\./) || [])[1] || '-';
 const started = Date.now();
 if (state) appendFileSync(join(state, 'calls.log'), `${name}|${process.env.HEADAGENT_AGENT}|${process.env.HEADAGENT_DEPTH}|${role}|${model}\n`);
+if (state) appendFileSync(join(state, 'prompts.log'), `${JSON.stringify({ who: process.env.HEADAGENT_AGENT, prompt })}\n`);
 if (state) appendFileSync(join(state, 'cwd.log'), `${process.env.HEADAGENT_AGENT}|${process.cwd()}|${process.env.HEADAGENT_ROOT}\n`);
 // "FAKE_WRITE path content" in the prompt: write that file in the current directory (like an agent editing).
 for (const [, f, c] of prompt.matchAll(/FAKE_WRITE (\S+) (\S+)/g)) writeFileSync(join(process.cwd(), f), `${c}\n`);
@@ -96,5 +97,8 @@ else if (prompt.includes('reached your step limit')) {
   }
   if (/Relay log so far/.test(prompt)) result += ' [saw relay log]';
   if (/Results from the tasks yours depends on/.test(prompt)) result += ' [saw deps]';
+  // "FAKE_NOTE word" in its task: something it shares with the team.
+  const note = prompt.split('</task>')[0].match(/FAKE_NOTE (\S+)/);
+  if (note) result += `\n<team-notes>\n- ${note[1]}\n</team-notes>`;
   out(result);
 }

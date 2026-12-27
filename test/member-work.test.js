@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { newManifest, saveBundle } from '../src/bundle.js';
 import { readLog, readState, updateRun } from '../src/bus.js';
 import { followUpRun, gateOutput, normalizeTeam, planPrompt, runTeam } from '../src/team.js';
+import { readConversation } from '../src/conversation.js';
 import { isBuildFailure, xcodeGate } from '../src/xcode.js';
 
 const FAKE = fileURLToPath(new URL('./fixtures/fake-agent.js', import.meta.url));
@@ -19,11 +20,12 @@ function repo(extra = {}) {
   const state = join(root, '.state');
   mkdirSync(state);
   process.env.FAKE_STATE = state;
-  const agents = Object.fromEntries(['alpha', 'beta'].map((n) => [n, { command: [process.execPath, FAKE, n, '{prompt}'], resume: [process.execPath, FAKE, n, '--resume={session}', '{prompt}'], output: 'json:result' }]));
+  const agents = Object.fromEntries(['alpha', 'beta', 'gamma', 'delta'].map((n) => [n, { command: [process.execPath, FAKE, n, '{prompt}'], resume: [process.execPath, FAKE, n, '--resume={session}', '{prompt}'], output: 'json:result' }]));
   saveBundle(root, { manifest: { ...newManifest(['agents']), agents, ...extra }, context: '#', rules: [] });
   const put = (f, v) => writeFileSync(join(state, f), JSON.stringify(v));
   const sessions = (who) => readFileSync(join(state, 'sessions.log'), 'utf8').trim().split('\n').map((l) => l.split('|')).filter((l) => l[0] === who);
-  return { root, put, sessions };
+  const prompts = (who) => readFileSync(join(state, 'prompts.log'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((c) => c.who === who).map((c) => c.prompt);
+  return { root, put, sessions, prompts };
 }
 const team = (member = 'beta') => normalizeTeam({ lead: 'alpha', members: [member] });
 const two = { tasks: [{ id: 't1', title: 'One', assignee: 'beta', mode: 'write' }, { id: 't2', title: 'Two', assignee: 'beta', mode: 'write', dependsOn: ['t1'] }] };
@@ -57,12 +59,39 @@ test('a session that is gone starts fresh; a member that works side by side neve
   assert.deepEqual(side.sessions('beta').map((s) => s[2]), ['new', 'new']);
 });
 
-test('one-CLI teams split little; mixed teams keep spreading the work', () => {
+test('the lead orchestrates: every member of a team gets a job; one member gets the whole piece', () => {
   const plan = (members) => planPrompt({ goal: 'g', lead: normalizeTeam({ lead: 'claude', members }), manifest: {} });
-  assert.match(plan(['claude:ui', 'claude:logic']), /Split as little as you can/);
-  assert.doesNotMatch(plan(['claude:ui', 'claude:logic']), /spread the work|Prefer 2–6/);
-  assert.match(plan(['claude:ui', 'codex:logic']), /spread the work/);
-  assert.doesNotMatch(plan(['claude:ui', 'codex:logic']), /Split as little/);
+  for (const members of [['claude:ui', 'claude:logic'], ['claude:ui', 'codex:logic']]) {
+    assert.match(plan(members), /Give each member a different JOB/);
+    assert.match(plan(members), /Fresh eyes[\s\S]*Finishing/);
+    assert.match(plan(members), /Never cut one piece into screens or layers/);
+  }
+  assert.match(plan(['claude:ui', 'codex:logic']), /another vendor than the maker/);
+  assert.doesNotMatch(plan(['claude:ui', 'claude:logic']), /different vendors/);
+  assert.match(plan(['claude']), /You have one member/);
+  assert.doesNotMatch(plan(['claude']), /different JOB/);
+});
+
+test('the team shares one memory: decisions reach members who do not depend on that task, the lead, later turns and other machines', async () => {
+  const { root, put, prompts } = repo();
+  put('plan.json', { tasks: [
+    { id: 't1', title: 'Direction', assignee: 'beta', mode: 'read', prompt: 'FAKE_NOTE accent=#ff5500' },
+    { id: 't2', title: 'Build', assignee: 'gamma', mode: 'write', dependsOn: ['t1'], prompt: 'FAKE_NOTE key=sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789' },
+    { id: 't3', title: 'Docs', assignee: 'delta', mode: 'write', dependsOn: ['t2'] },
+  ] });
+  const { runId } = await runTeam(root, { goal: 'Make it "really" mine', team: normalizeTeam({ lead: 'alpha', members: ['beta', 'gamma', 'delta'] }), rounds: 0 });
+  const [docs] = prompts('delta');
+  assert.match(docs, /<request>\nMake it "really" mine\n<\/request>/, 'the human\'s own words');
+  assert.match(docs, /beta \(T1\): accent=#ff5500/, 'though it only depends on t2');
+  assert.doesNotMatch(docs, /abcdefghijklmnopqrstuvwxyz0123456789[^<]*<\/team-memory>/, 'secrets are redacted');
+  assert.match(prompts('lead').at(-1), /<team-memory>[\s\S]*accent=#ff5500/);
+  const rec = readState(root).runs[runId];
+  assert.doesNotMatch(rec.tasks[0].result, /team-notes/);
+  await followUpRun(root, { runId, feedback: 'now darker', rounds: 0 });
+  assert.match(prompts('beta').at(-1), /<team-memory>[\s\S]*accent=#ff5500/);
+  assert.match(prompts('beta').at(-1), /which is what the team works on now:\nnow darker/);
+  const back = readConversation(root, runId);
+  assert.deepEqual(back.teamNotes[0], { by: 'beta', task: 'T1', text: 'accent=#ff5500' });
 });
 
 test('gate output: the compiler errors come first, page-long command lines are cut', () => {
