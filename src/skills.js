@@ -13,7 +13,7 @@
 import { execFileSync } from 'node:child_process';
 import { cpSync, existsSync, mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { basename, join, resolve } from 'node:path';
+import { basename, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseFrontmatter } from './util/frontmatter.js';
 import { readText, writeText } from './util/fs.js';
@@ -203,17 +203,79 @@ export function skillPath(name, agents, agent) {
   return `${out}/${name}/SKILL.md`;
 }
 
+// Folders a skill search in a repository never goes into: build output, dependencies, caches.
+const NOT_SKILLS = new Set(['node_modules', 'build', '.build', 'DerivedData', 'Pods', 'Carthage', 'dist', 'out', 'target', 'vendor', 'coverage', '.git', '.next', '.venv', 'venv', '__pycache__']);
+const KEEP_DOT = new Set(['.claude', '.agents', '.headagent']);
+
+/** Skill folders anywhere in a repository (a checked-in folder of skills, not only .headagent/skills). */
+export function repoSkills(root, maxDepth = 5) {
+  const base = resolve(root);
+  const out = [];
+  const walk = (d, depth) => {
+    if (depth && existsSync(join(d, 'SKILL.md'))) { const s = readSkill(d, d.slice(base.length + 1).replace(/\\/g, '/')); if (s) out.push(s); return; }
+    if (depth >= maxDepth) return;
+    let entries = [];
+    try { entries = readdirSync(d, { withFileTypes: true }); } catch { return; }
+    for (const e of entries) {
+      if (!e.isDirectory() || NOT_SKILLS.has(e.name) || (e.name.startsWith('.') && !KEEP_DOT.has(e.name))) continue;
+      walk(join(d, e.name), depth + 1);
+    }
+  };
+  walk(base, 0);
+  return out.sort((a, b) => a.name.localeCompare(b.name));
+}
+
 /**
- * The project's skills as a list for prompts ('' when there are none). With an agent, only the
- * skills for it, at the path its CLI reads; without one, every skill, with who it is for.
+ * Every skill a team member can use here, unique by name: the project's own (.headagent/skills),
+ * the ones checked in anywhere in the repo, then yours (~/.claude/skills, ~/.agents/skills, …).
+ * native: the agents whose CLI already loads it by itself (Claude Code: .claude/skills here and
+ * ~/.claude/skills); every other agent is pointed at its SKILL.md.
  */
-export function skillsIndex(root, agent) {
+export function teamSkills(root, env = process.env) {
+  const home = env.HEADAGENT_HOME || homedir();
   const map = skillTargets(root);
-  const list = projectSkills(root).filter((s) => !agent || !map[s.name]?.length || map[s.name].includes(agent));
+  const seen = new Set();
+  const out = [];
+  const claudeDirs = [join(resolve(root), '.claude', 'skills'), join(home, '.claude', 'skills')];
+  const add = (s, where) => {
+    if (seen.has(s.name)) return;
+    seen.add(s.name);
+    const native = claudeDirs.some((d) => resolve(s.dir).startsWith(d)) || (where === 'project' && existsSync(join(root, '.claude', 'skills', s.name, 'SKILL.md')));
+    out.push({ ...s, where, for: where === 'project' && map[s.name]?.length ? map[s.name] : null, native: native ? ['claude'] : [] });
+  };
+  for (const s of projectSkills(root)) add(s, 'project');
+  for (const s of repoSkills(root)) add(s, 'repo');
+  for (const s of personalSkills(env)) add(s, 'personal');
+  return out;
+}
+
+/** The plugin name repo skills are loaded under in Claude Code: they are called `repo:<name>`. */
+export const SKILL_PLUGIN = 'repo';
+
+/** The skills Claude Code would not load by itself, for a session-only plugin (see runners.js). */
+export const claudePluginSkills = (root, env = process.env) => teamSkills(root, env).filter((s) => !s.native.includes('claude') && (!s.for || s.for.includes('claude'))).map((s) => ({ name: s.name, dir: s.dir }));
+
+/**
+ * The skills as a list for prompts ('' when there are none). With an agent, only the skills for it,
+ * the way it opens them (Claude Code: its Skill tool; other CLIs: the SKILL.md path); without one,
+ * every skill, with who it is for. Descriptions are cut short: the SKILL.md has the rest.
+ */
+export function skillsIndex(root, agent, env = process.env) {
+  const home = env.HEADAGENT_HOME || homedir();
+  const list = teamSkills(root, env).filter((s) => !agent || !s.for || s.for.includes(agent));
   if (!list.length) return '';
+  const short = (d) => (d.length > 220 ? `${d.slice(0, 217).trimEnd()}…` : d);
+  const pathOf = (s) => {
+    if (s.where === 'project') return skillPath(s.name, s.for, agent);
+    const p = resolve(s.dir, 'SKILL.md');
+    const under = (base) => (p.startsWith(resolve(base) + sep) ? p.slice(resolve(base).length + 1).split(sep).join('/') : null);
+    return under(root) ?? (under(home) ? `~/${under(home)}` : p);
+  };
+  // Claude Code lists every skill with its description itself: the names are enough.
+  if (agent === 'claude') return `Your Skill tool has them all (call it with the name): ${list.map((s) => `\`${s.native.includes('claude') ? s.name : `${SKILL_PLUGIN}:${s.name}`}\``).join(', ')}.`;
   return list.map((s) => {
-    const who = map[s.name]?.length ? map[s.name] : null;
-    return `- **${s.name}**: ${s.description} (\`${skillPath(s.name, who, agent)}\`)${who && !agent ? ` — for ${who.join(', ')} only` : ''}`;
+    const open = agent === 'claude' ? `Skill \`${s.native.includes('claude') ? s.name : `${SKILL_PLUGIN}:${s.name}`}\`` : `\`${pathOf(s)}\``;
+    return `- **${s.name}**: ${short(s.description)} (${open})${s.for && !agent ? ` — for ${s.for.join(', ')} only` : ''}`;
   }).join('\n');
 }
 

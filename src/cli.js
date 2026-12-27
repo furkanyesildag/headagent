@@ -10,6 +10,7 @@ import { RUNNER_IDS, installedAgents } from './runners.js';
 import { parseAgentSpec } from './spec.js';
 import { answerPlan, followUpRun, gateList, orgChart, recoverRun, resolveTeam, runTeam, turnTasks } from './team.js';
 import { demoRun, liveDashboard, loadTimeline, renderDashboard, snapshot } from './tui.js';
+import { accessIds } from './approvals.js';
 import { claimFiles, listLeases, postSteer, releaseFiles } from './bus.js';
 import { doctor, setup } from './setup.js';
 import { runBrief } from './brief.js';
@@ -56,6 +57,7 @@ const HELP = [
   row('--audit <agent@model|auto>', 'an independent auditor from another vendor checks the lead\'s result', '--audit-rounds 1'),
   row('--worktrees', 'each writer works in its own git worktree, in parallel; changes merge back when done'),
   row('--budget <usd>', 'cost cap: once the run has cost this much (as the CLIs report it), no new task starts'),
+  row('--access ask|full|safe', 'what agents may do: ask you on the dashboard (default when you watch), anything (full), or only tests, builds and edits (safe)'),
   row('--approve-plan', 'the lead\'s plan waits for your OK before anyone works: a / e in the dashboard, or headagent approve'),
   row('--gate "<cmd>"', 'a quality gate every writing task must pass, e.g. --gate "npm test" (a failure goes back to the member once)'),
   row('--no-grill · --brief <file>', 'skip the lead\'s questions, or bring your own brief'),
@@ -81,8 +83,8 @@ const HELP = [
   row('headagent init · sync · check', 'import rules · write them out · fail if they drifted (CI)', '--force · --dry-run'),
   row('headagent import <file…> · remember "<fact>"', 'pull hand edits back · add to shared memory'),
   row('headagent context · targets', 'print the merged context · list supported agents'),
-  group('Screen agent', 'sees the screen, uses the mouse and keyboard; a team member too: --members screen@anthropic/claude-opus-5-5'),
-  row('headagent screen "<task>"', 'do something on the screen, or check a running app; a dry run until you allow live input', '--mode read|check|yolo · --model anthropic:claude-opus-5-5|ollama:qwen2.5vl|claude · --live · --steps 20'),
+  group('Screen agent', 'sees the screen, uses the mouse and keyboard; a team member too: --members screen@anthropic/claude-opus-5-6'),
+  row('headagent screen "<task>"', 'do something on the screen, or check a running app; a dry run until you allow live input', '--mode read|check|yolo · --model anthropic:claude-opus-5-6|ollama:qwen2.5vl|claude · --live · --steps 20'),
   row('headagent screen live on|off', 'allow (or stop) real mouse and keyboard input, on this machine only'),
   row('headagent screen look · act "<cmd>"', 'save a screenshot · run commands like "click 400 300" through the safety gate'),
   row('headagent screen "<task>" --app mail --input background', 'work inside one app only: it sees only that app, and acts through its accessibility tree, without your mouse', '--display 1 · --decider anthropic:claude-haiku-5-5|local|none · --no-stream'),
@@ -171,6 +173,14 @@ const LAUNCHERS = {
 const timeout = (args) => (args.timeout ? Number(args.timeout) * 1000 : undefined);
 
 /** --budget 5 or --budget $5: stop starting tasks once the run has cost that many US dollars. */
+/** --access ask|full|safe: what agents may do. Watched runs ask you; unwatched ones stay safe. */
+export function accessArg(args, interactive = false) {
+  if (args.access == null || args.access === true) return interactive ? 'ask' : 'safe';
+  const a = String(args.access);
+  if (!accessIds.includes(a)) throw new Error(`--access is ask, full or safe (not "${a}").`);
+  return a;
+}
+
 export function budgetArg(args) {
   if (args.budget === undefined || args.budget === true) return null;
   const n = Number(String(args.budget).replace(/^\$/, ''));
@@ -424,7 +434,7 @@ const COMMANDS = {
     let briefQa = [];
     let briefUsage = null; let leadSession = null;
     if (grill && !brief) ({ brief, briefQa, briefUsage, leadSession } = await interviewLead(cwd, { goal, team, manifest, timeoutMs: timeout(args) }));
-    await watchTeamJob(cwd, args, { team, manifest, interactive, start: (onEvent) => runTeam(cwd, { goal, team, rounds, auditRounds, worktrees, brief, briefQa, briefUsage, leadSession, timeoutMs: timeout(args), from: args.as || 'human', onEvent, budget: budgetArg(args), approvePlan: Boolean(args['approve-plan']), gates: args.gate ? gateList(args.gate) : null }) });
+    await watchTeamJob(cwd, args, { team, manifest, interactive, start: (onEvent) => runTeam(cwd, { goal, team, rounds, auditRounds, worktrees, brief, briefQa, briefUsage, leadSession, timeoutMs: timeout(args), from: args.as || 'human', onEvent, budget: budgetArg(args), approvePlan: Boolean(args['approve-plan']), gates: args.gate ? gateList(args.gate) : null, access: accessArg(args, interactive && !args['no-ui']) }) });
   },
 
   /**
@@ -471,7 +481,7 @@ const COMMANDS = {
     console.log(`${cyan('◆')} ${bold('Continuing')} ${rec.goal.split('\n')[0].slice(0, 80)} ${dim(`(${rec.id})`)}${rec.leadSession ? dim(' · the lead continues its session') : ''}`);
     const rounds = args.rounds === undefined ? 1 : Number(args.rounds);
     const auditRounds = args['audit-rounds'] === undefined ? 1 : Number(args['audit-rounds']);
-    await watchTeamJob(cwd, args, { team: rec.team, manifest: manifestOf(cwd), interactive, start: (onEvent) => followUpRun(cwd, { runId: rec.id, feedback: text, from: args.as || 'human', onEvent, rounds, auditRounds, timeoutMs: timeout(args), budget: budgetArg(args), approvePlan: Boolean(args['approve-plan']), gates: args.gate ? gateList(args.gate) : null }) });
+    await watchTeamJob(cwd, args, { team: rec.team, manifest: manifestOf(cwd), interactive, start: (onEvent) => followUpRun(cwd, { runId: rec.id, feedback: text, from: args.as || 'human', onEvent, rounds, auditRounds, timeoutMs: timeout(args), budget: budgetArg(args), approvePlan: Boolean(args['approve-plan']), gates: args.gate ? gateList(args.gate) : null, access: args.access ? accessArg(args) : null }) });
   },
 
   ship(args, cwd) {

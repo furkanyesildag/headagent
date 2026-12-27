@@ -6,6 +6,9 @@ import { test } from 'node:test';
 import { App, homeScreen, listRuns, renderMarkdown, sessionTitle } from '../src/app.js';
 import { stripAnsi, theme } from '../src/theme.js';
 
+// Never the real config of whoever runs the tests.
+process.env.HEADAGENT_HOME = mkdtempSync(join(tmpdir(), 'headagent-app-home-'));
+
 function fakeApp(cols = 120, rows = 30, extra = {}) {
   const root = mkdtempSync(join(tmpdir(), 'headagent-app-'));
   const runs = join(root, '.headagent', 'runs');

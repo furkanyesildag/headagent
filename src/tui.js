@@ -10,7 +10,8 @@
 import { latestRun, listAgents, listLeases, postSteer, readLog, readState, timelinePath } from './bus.js';
 import { readText } from './util/fs.js';
 import { join } from 'node:path';
-import { activityOf } from './runners.js';
+import { activityTree } from './runners.js';
+import { answerApproval, pendingAsks } from './approvals.js';
 import { box, columns, cut, keyBar, pad, padLeft, PALETTE, stripAnsi, theme, vlen } from './theme.js';
 
 const ESC = '\x1b[';
@@ -30,6 +31,7 @@ const themeFor = (color) => theme(color === false ? false : color === 'truecolor
 
 function statusCell(n, T, now, frame) {
   const since = n.since ? fmtDuration(now - Date.parse(n.since)) : '';
+  if (n.left) return T.faint('– left the team');
   switch (n.status) {
     case 'planning': return T.magenta(`◆ planning ${since}`);
     case 'reviewing': return T.magenta(`◆ reviewing ${since}`);
@@ -61,25 +63,82 @@ function msgText(m) {
   return first;
 }
 
+/** A member telling the lead it cannot go on (a refused command, a missing tool): worth seeing first. */
+const isBlocker = (m) => m.kind === 'message' && /\b(blocker|blocked|refused|cannot continue|can't continue|stuck)\b/i.test(String(m.text || ''));
+
 function msgLine(m, T, nodes, width) {
   const who = (name) => T.vendor(nodes?.[name]?.agent, name);
   const to = m.to === '*' || m.to === 'all' ? T.muted('all') : who(m.to);
   const kind = {
     task: T.cyan('assign'), result: m.data?.status === 'failed' || /FAILED/.test(m.text) ? T.red('result') : T.green('result'),
-    plan: T.magenta('plan'), review: T.magenta('review'), audit: T.magenta('audit'), lease: T.yellow('lease'), status: m.data?.steer ? T.accent('steer') : T.muted('status'), message: T.bold('msg'),
-    steer: T.accent('✉ steer'),
+    plan: T.magenta('plan'), review: T.magenta('review'), audit: T.magenta('audit'), lease: T.yellow('lease'), status: m.data?.steer ? T.accent('steer') : T.muted('status'), message: isBlocker(m) ? T.yellow('blocked') : T.bold('msg'),
+    steer: T.accent('✉ steer'), ask: T.yellow('asks'),
   }[m.kind] || T.muted(m.kind || 'msg');
   const t = new Date(m.ts).toLocaleTimeString([], { hour12: false });
   const route = pad(`${who(m.from)} ${T.faint('→')} ${to}`, width > 70 ? 22 : 16);
   return `${width > 70 ? `${T.faint(t)}  ` : ''}${route} ${pad(kind, 7)} ${msgText(m)}`;
 }
 
-/** Rows you can pick in the dashboard: the org chart's agents, then the tasks. */
-export function selectables(snap) {
+/** The messages the dashboard lists (claims are noise: the task list shows them). */
+export const dashMessages = (snap) => (snap.messages || []).filter((m) => !(m.kind === 'status' && / claimed T\d+/.test(m.text)));
+
+/** An agent's activity tree from its log (see activityTree), or null when the CLI only reports at the end. */
+export function treeFor(snap, agent, logName, readLog = () => null) {
+  if (!logName) return { items: [] };
+  if (snap.trees) return snap.trees[logName] || { items: [] };
+  if (snap.steps) return { items: (snap.steps[logName] || []).map((text) => ({ kind: 'step', text })) };
+  const raw = readLog(logName);
+  if (!raw?.trim()) return { items: [] };
+  // The dashboard redraws four times a second: parse a log again only when it has grown.
+  const key = `${snap.root || ''}|${snap.run?.id || ''}|${logName}`;
+  const hit = TREES.get(key);
+  if (hit && hit.len === raw.length && hit.tail === raw.slice(-64)) return hit.tree;
+  const parsed = activityTree(agent, raw);
+  const tree = parsed.items.length || parsed.now ? parsed : null; // null: output so far, but nothing step-by-step (the CLI reports at the end)
+  TREES.set(key, { len: raw.length, tail: raw.slice(-64), tree });
+  if (TREES.size > 64) TREES.delete(TREES.keys().next().value);
+  return tree;
+}
+const TREES = new Map();
+
+/** The sub-agents an agent at work has started, for its rows in the org chart: the running ones and the latest finished. */
+export function visibleSubs(snap, name, readTree) {
+  const n = snap.run?.nodes?.[name];
+  if (!n?.log || !BUSY.has(n.status) || !readTree) return { shown: [], total: 0 };
+  const subs = (readTree(n.agent, n.log)?.items || []).filter((x) => x.kind === 'sub');
+  const running = subs.filter((x) => x.status === 'running');
+  const done = subs.filter((x) => x.status !== 'running');
+  return { shown: [...running.slice(-4), ...done.slice(-Math.max(0, 3 - running.length))].sort((a, b) => subs.indexOf(a) - subs.indexOf(b)), total: subs.length };
+}
+
+/** A sub-agent anywhere in a tree, by id. */
+function findSub(items, id) {
+  for (const it of items || []) {
+    if (it.kind !== 'sub') continue;
+    if (it.id === id) return it;
+    const inner = findSub(it.items, id);
+    if (inner) return inner;
+  }
+  return null;
+}
+
+/**
+ * Rows you can pick in the dashboard, in the order they are drawn: each agent and under it the
+ * sub-agents it runs now, then the tasks, then the messages.
+ */
+export function selectables(snap, { readTree = null } = {}) {
   const run = snap.run;
   if (!run) return [];
-  return [...(run.order || Object.keys(run.nodes || {})).map((id) => ({ type: 'node', id })), ...(run.tasks || []).map((t) => ({ type: 'task', id: t.id }))];
+  const rows = [];
+  for (const id of run.order || Object.keys(run.nodes || {})) {
+    rows.push({ type: 'node', id });
+    for (const sub of visibleSubs(snap, id, readTree).shown) rows.push({ type: 'sub', node: id, id: sub.id, log: run.nodes[id].log });
+  }
+  return [...rows, ...(run.tasks || []).map((t) => ({ type: 'task', id: t.id })), ...dashMessages(snap).map((m) => ({ type: 'msg', id: m.seq }))];
 }
+
+/** A pick, as a key that survives new rows appearing (see liveDashboard). */
+export const selKey = (x) => (x ? `${x.type}:${x.node || ''}:${x.id}` : '');
 
 /** What the activity panel follows: your pick, else whoever is busy right now, else the lead. */
 function focusOf(snap, sel) {
@@ -92,29 +151,80 @@ function focusOf(snap, sel) {
   return lead ? { type: 'node', id: lead.name } : null;
 }
 
-function stepsFor(snap, agent, logName, readLog) {
-  if (!logName) return [];
-  if (snap.steps) return snap.steps[logName] || [];
-  const raw = readLog(logName);
-  if (!raw?.trim()) return [];
-  const steps = activityOf(agent, raw);
-  return steps.length ? steps : null; // null: output so far, but nothing step-by-step (the CLI reports at the end)
-}
-
 const stepStyle = (T, st) => (st.startsWith('✉') ? T.accent(st) : st.startsWith('$') ? T.yellow(st) : /^(edit|create|delete) /.test(st) ? T.green(st) : st.startsWith('›') ? T.muted(st) : st);
 
 const BUSY = new Set(['working', 'planning', 'reviewing']);
+
+/** What a running sub-agent does now, unless its last step already says so. */
+const nowOf = (sub) => {
+  if (sub.status !== 'running' || !sub.now) return null;
+  const last = [...(sub.items || [])].reverse().find((x) => x.kind === 'step')?.text;
+  return last && last.replace(/…$/, '').trim() === sub.now.replace(/…$/, '').trim() ? null : sub.now;
+};
+const subIcon = (T, sub, frame) => (sub.status === 'running' ? T.yellow(SPIN[frame % SPIN.length]) : sub.status === 'failed' ? T.red('✗') : T.green('✓'));
+const subMeta = (sub) => [sub.type && sub.type !== 'general-purpose' ? sub.type : '', sub.tools ? `${sub.tools} tool${sub.tools === 1 ? '' : 's'}` : '', sub.tokens ? tok(sub.tokens) : '', sub.ms ? fmtDuration(sub.ms) : ''].filter(Boolean).join(' · ');
+
+/**
+ * An activity tree as lines: steps, and each sub-agent as a branch with its state, what it is
+ * doing now or its summary. Collapsed (the live panel), a finished branch shows its summary and a
+ * running one its last steps; expanded (the detail view), every step.
+ */
+export function treeLines(T, items, { frame = 0, expand = false } = {}) {
+  const out = [];
+  for (const it of items || []) {
+    if (it.kind === 'step') { out.push(stepStyle(T, it.text)); continue; }
+    const meta = subMeta(it);
+    out.push(`${subIcon(T, it, frame)} ${T.magenta('⑂')} ${T.bold(it.title)}${meta ? `  ${T.faint(meta)}` : ''}`);
+    const kids = expand || it.status === 'running' ? treeLines(T, it.items, { frame, expand }) : [];
+    const shown = !expand && kids.length > 4 ? [T.faint(`… ${kids.length - 4} earlier step${kids.length - 4 === 1 ? '' : 's'}`), ...kids.slice(-4)] : kids;
+    const tail = it.status === 'running' ? (nowOf(it) ? [T.muted(`${nowOf(it)}…`)] : []) : it.summary ? [it.status === 'failed' ? T.red(it.summary) : T.muted(it.summary)] : [];
+    const body = [...shown, ...tail];
+    body.forEach((l, i) => out.push(`${T.faint(i === body.length - 1 && it.status !== 'running' ? '╰ ' : '│ ')}${l}`));
+  }
+  return out;
+}
+
+const timeOf = (m) => new Date(m.ts).toLocaleTimeString([], { hour12: false });
+
+/** A message in full: who, what kind, when, its text, and for a task's result the whole report. */
+function messageLines(T, snap, m, width) {
+  const nodes = snap.run?.nodes;
+  const who = (name) => (name === '*' || name === 'all' ? T.muted('everyone') : T.vendor(nodes?.[name]?.agent, name));
+  const out = [`${who(m.from)} ${T.faint('→')} ${who(m.to)}  ${T.muted(`${m.kind || 'msg'} · ${timeOf(m)}`)}`, ''];
+  out.push(...wrapText(m.text, width, '').map((l) => md(T, l)));
+  const id = String(m.text || '').match(/^(T\d+)\b/)?.[1] || m.data?.task;
+  const t = id && (snap.run?.tasks || []).find((x) => x.id === id);
+  if (t?.result && m.kind === 'result' && !String(m.text).includes(t.result.slice(0, 200))) {
+    out.push('', `${T.bold('Report')}  ${T.muted(`${t.assignee}'s answer on ${t.id}`)}`, ...wrapText(t.result, width, '').map((l) => md(T, l)));
+  }
+  return out;
+}
 
 /** Whom `m` would message for this pick: a member on a running task, or a lead / auditor at work. Else null. */
 /** A live run whose lead waits for you to approve its plan: { lead }, else null. */
 export function approvalTarget(snap) {
   const run = snap?.run;
-  if (!run || run.ended || snap.demo || run.planApproval?.status !== 'pending') return null;
+  if (!run || run.ended || snap.demo) return null;
+  // An agent's question comes first: it is waiting with its work half done.
+  const ask = pendingAsks(run)[0];
+  if (ask) return { ask, more: pendingAsks(run).length - 1 };
+  if (run.planApproval?.status !== 'pending') return null;
   const lead = Object.entries(run.nodes || {}).find(([, n]) => n.depth === 0 && !n.auditor)?.[0] || 'lead';
   return { lead };
 }
 
+/** A sub-agent stands for the agent that runs it, a message for the agent that sent it. */
+function asAgent(snap, sel) {
+  if (sel?.type === 'sub') return { type: 'node', id: sel.node };
+  if (sel?.type === 'msg') {
+    const from = (snap?.messages || []).find((m) => m.seq === sel.id)?.from;
+    return from && snap?.run?.nodes?.[from] ? { type: 'node', id: from } : null;
+  }
+  return sel;
+}
+
 export function steerTarget(snap, sel) {
+  sel = asAgent(snap, sel);
   const run = snap?.run;
   if (!run || run.ended || !sel || snap.demo) return null;
   if (sel.type === 'node') {
@@ -130,6 +240,7 @@ export function steerTarget(snap, sel) {
 
 /** Whom `r` would re-queue for this pick: a task (running, waiting, done or failed) or its assignee. Else null. */
 export function reviseTarget(snap, sel) {
+  sel = asAgent(snap, sel);
   const run = snap?.run;
   if (!run || run.ended || !sel || snap.demo) return null;
   if (sel.type === 'node') {
@@ -151,6 +262,7 @@ const leadOf = (run) => (run?.order || Object.keys(run?.nodes || {})).find((n) =
 
 /** After a run: whom `m` talks to (the picked agent, or the picked task's agent; the lead if nothing is picked). */
 export function chatTarget(snap, sel) {
+  sel = asAgent(snap, sel);
   const run = snap?.run;
   if (!run?.ended || snap.demo || !snap.root) return null;
   if (sel?.type === 'node' && run.nodes?.[sel.id]) return { to: sel.id, chat: true };
@@ -169,7 +281,8 @@ export function followUpTarget(snap) {
 
 /** The one-line message input that replaces the key bar while you write to an agent. */
 function composeBar(T, compose, W) {
-  const head = compose.planChange ? ` ${T.accent('↻')} ${T.muted('change the plan of')} ${T.bold(compose.to)} ${T.accent('›')} `
+  const head = compose.deny ? ` ${T.yellow('✗')} ${T.muted('no to')} ${T.bold(compose.to)}${T.muted(', and why (optional)')} ${T.accent('›')} `
+    : compose.planChange ? ` ${T.accent('↻')} ${T.muted('change the plan of')} ${T.bold(compose.to)} ${T.accent('›')} `
     : compose.followUp ? ` ${T.accent('↻')} ${T.muted('ask')} ${T.bold(compose.to)} ${T.muted('for changes')} ${T.accent('›')} `
     : ` ${T.accent(compose.revise ? '↺' : '✉')} ${T.muted(compose.revise ? 'revise' : compose.chat ? 'talk to' : 'to')} ${T.bold(compose.to)}${compose.task ? T.muted(` ${compose.chat ? 'about' : 'on'} ${compose.task}`) : ''} ${T.accent('›')} `;
   const keys = `${T.accent(T.bold('⏎'))} ${T.muted('send')}${T.faint('  ·  ')}${T.accent(T.bold('esc'))} ${T.muted('cancel')} `;
@@ -188,7 +301,9 @@ export function renderDashboard(snap, { width = 100, height = 34, color = true, 
   const H = Math.max(18, height);
   const T = themeFor(color);
   const run = snap.run;
-  const sel = selected >= 0 ? selectables(snap)[selected] : null;
+  const readTree = (agent, logName) => treeFor(snap, agent, logName, readLog);
+  const sel = selected >= 0 ? selectables(snap, { readTree })[selected] || null : null;
+  const selK = selKey(sel);
 
   // ---- header: brand, what it is, the goal · status pill, audit, time, cost
   const brand = `${T.depth ? T.pill('headagent', PALETTE.brand) : 'headagent'}${T.muted(' ▸ ')}${T.bold(run ? 'team' : 'top')}${snap.demo ? ` ${T.pill('SIMULATED', PALETTE.muted)}` : ''}${snap.source ? ` ${T.muted(snap.source)}` : ''}`;
@@ -212,27 +327,66 @@ export function renderDashboard(snap, { width = 100, height = 34, color = true, 
   const left = [];
   const rightCol = [];
 
+  // ---- an agent asking for a permission: on top, where it cannot be missed
+  const asks = run && !run.ended ? pendingAsks(run) : [];
+  if (asks.length) {
+    const q = asks[0];
+    const IW = LW - 4;
+    const lines = [
+      `${T.vendor(run.nodes?.[q.node]?.agent, T.bold(q.node))} ${T.muted(`wants to ${q.title}${q.task ? ` · ${q.task}` : ''}`)}  ${T.faint(`asked ${fmtDuration(now - Date.parse(q.at))} ago`)}`,
+      ...wrapText(q.detail, IW - 2, '  ').slice(0, 4).map((l) => T.cyan(l)),
+      ...(q.why ? wrapText(q.why, IW - 2, '  ').slice(0, 1).map((l) => T.muted(l)) : []),
+      ...(interactive && steer ? [`${T.accent(T.bold('y'))} ${T.muted('allow')}   ${T.accent(T.bold('a'))} ${T.muted(`always allow ${cut(q.keys.map((k) => k.replace(/^Bash:/, '')).join(', '), 28)} in this run`)}   ${T.accent(T.bold('n'))} ${T.muted('no')}`] : []),
+    ];
+    left.push(...box(T, { title: T.yellow(T.bold(`⚠ Waiting for you${asks.length > 1 ? ` · ${asks.length} questions` : ''}`)), right: T.faint('full access: Conversation → /models'), lines, width: LW, active: true }));
+  }
+
   // ---- organization
   if (run) {
     const order = run.order || Object.keys(run.nodes || {});
     const IW = LW - 4;
     const nameW = Math.min(24, Math.max(12, ...order.map((k) => run.nodes[k].prefix.length + k.length + 4)));
-    // Narrow panels shrink the vendor/model column first, so status and cost always fit.
-    const labelW = Math.max(12, Math.min(32, Math.max(16, ...order.map((k) => run.nodes[k].label.length + 1)), IW - nameW - 16 - 8));
+    // Narrow panels give up the CLI's name first (the model and its color still say who it is), so
+    // what each agent is doing keeps room to be read.
     const statW = 16;
     const costW = 8;
+    const fullW = Math.max(16, ...order.map((k) => run.nodes[k].label.length + 1));
+    const budget = IW - nameW - statW - costW - 22;
+    const short = fullW > budget;
+    const labelOf = (n) => (short && n.model ? n.model : n.label);
+    const labelW = Math.max(12, Math.min(32, short ? Math.max(12, ...order.map((k) => labelOf(run.nodes[k]).length + 1)) : fullW, Math.max(12, budget)));
     const taskW = IW - nameW - labelW - statW - costW;
-    const rows = order.map((k) => {
+    const rows = [];
+    const keys = [];
+    let subCount = 0;
+    for (const k of order) {
       const n = run.nodes[k];
+      const subs = n.log ? (readTree(n.agent, n.log)?.items || []).filter((x) => x.kind === 'sub') : [];
+      subCount += subs.filter((x) => x.status === 'running').length;
       const branch = n.auditor ? T.magenta('◎ ') : n.depth === 0 ? T.accent('★ ') : T.faint(`${n.prefix}${n.last ? '└─ ' : '├─ '}`);
       const name = n.depth === 0 || order.some((o) => run.nodes[o].parent === k) ? T.bold(k) : k;
-      const task = taskW >= 8 && n.task ? (n.status === 'working' || n.status === 'waiting' || n.depth === 0 ? n.task : T.muted(n.task)) : '';
+      const fork = subs.length ? `${T.magenta(`⑂${subs.length}`)} ` : '';
+      const task = taskW >= 8 && n.task ? fork + (n.status === 'working' || n.status === 'waiting' || n.depth === 0 ? n.task : T.muted(n.task)) : fork;
       const cost = n.costUsd ? T.muted(money(n.costUsd)) : n.tokens ? T.faint(tok(n.tokens)) : '';
-      return `${pad(branch + name, nameW - 1)} ${pad(T.vendor(n.agent, n.label), labelW - 1)} ${pad(statusCell(n, T, now, frame), statW - 1)} ${taskW >= 8 ? `${pad(task, taskW - 1)} ` : ''}${padLeft(cost, costW)}`;
-    });
+      rows.push(`${pad(branch + name, nameW - 1)} ${pad(T.vendor(n.agent, labelOf(n)), labelW - 1)} ${pad(statusCell(n, T, now, frame), statW - 1)} ${taskW >= 8 ? `${pad(task, taskW - 1)} ` : ''}${padLeft(cost, costW)}`);
+      keys.push(selKey({ type: 'node', id: k }));
+      // The sub-agents it runs right now hang under it, like members under their lead.
+      const { shown, total } = visibleSubs(snap, k, readTree);
+      const kid = n.depth === 0 ? '  ' : `${n.prefix}${n.last ? '   ' : '│  '}`;
+      shown.forEach((sub, i) => {
+        const lastKid = i === shown.length - 1 && total <= shown.length;
+        const head = `${T.faint(`${kid}${lastKid ? '╰╴' : '├╴'}`)}${T.magenta('⑂')} ${sub.status === 'running' ? sub.title : T.muted(sub.title)}${sub.type && sub.type !== 'general-purpose' ? T.faint(` ${sub.type}`) : ''}`;
+        const st = sub.status === 'running' ? T.yellow(`${SPIN[frame % SPIN.length]} ${sub.ms ? fmtDuration(sub.ms) : 'running'}`) : sub.status === 'failed' ? T.red('✗ failed') : T.green('✓ done');
+        const what = sub.status === 'running' ? (sub.now || [...(sub.items || [])].reverse().find((x) => x.kind === 'step')?.text || 'starting…') : sub.summary || '';
+        rows.push(`${pad(head, nameW + labelW - 1)} ${pad(st, statW - 1)} ${taskW >= 8 ? `${pad(T.muted(what), taskW - 1)} ` : ''}${padLeft(T.faint(tok(sub.tokens)), costW)}`);
+        keys.push(selKey({ type: 'sub', node: k, id: sub.id }));
+      });
+      if (total > shown.length) { rows.push(T.faint(`${kid}╰╴ ${total - shown.length} more sub-agent${total - shown.length === 1 ? '' : 's'}: open ${k} to see all`)); keys.push(''); }
+    }
     const vendors = new Set(order.map((k) => run.nodes[k].agent)).size;
-    const selRow = sel?.type === 'node' ? order.indexOf(sel.id) : -1;
-    left.push(...box(T, { title: T.bold('Organization'), right: T.muted(`${order.length} agents · ${vendors} vendor${vendors === 1 ? '' : 's'}`), lines: rows, width: LW, selectRow: selRow, active: selRow >= 0 }));
+    const selRow = selK ? keys.indexOf(selK) : -1;
+    const orgRight = `${order.length} agents · ${vendors} vendor${vendors === 1 ? '' : 's'}${subCount ? ` · ⑂${subCount} at work` : ''}`;
+    left.push(...box(T, { title: T.bold('Organization'), right: T.muted(orgRight), lines: rows, width: LW, selectRow: selRow, active: selRow >= 0 }));
   } else {
     const agents = snap.agents || [];
     const rows = agents.length
@@ -275,25 +429,63 @@ export function renderDashboard(snap, { width = 100, height = 34, color = true, 
   const leases = snap.leases || [];
   if (leases.length) left.push(...box(T, { title: T.bold('File leases'), lines: [leases.map((l) => `${T.yellow(l.path)} ${T.faint('←')} ${T.vendor(run?.nodes?.[l.agent]?.agent || l.agent, l.agent)}`).join(T.faint('   '))], width: LW }));
 
-  // ---- activity (wide only): what the focused agent is doing
-  const msgs = (snap.messages || []).filter((m) => !(m.kind === 'status' && / claimed T\d+/.test(m.text)));
+  // ---- activity (wide only): what the focused agent, sub-agent, task or message says
+  const msgs = dashMessages(snap);
   if (wide) {
     const focus = focusOf(snap, sel);
     const actH = bodyH; // the live activity runs down the whole right side
     const IW = RW - 4;
+    const room = actH - 2;
     let title = T.bold('Activity');
     let sub = '';
     const lines = [];
+    const more = (what) => T.faint(`… ${what}: ⏎ opens it whole`);
+    // A list that must fit: keeps its tail (the newest steps), or its head for a report.
+    const fit = (list, { head = false, what = 'more' } = {}) => {
+      const free = room - lines.length;
+      if (free <= 0) return;
+      if (list.length <= free) { lines.push(...list); return; }
+      if (free === 1) { lines.push(head ? more(what) : list.at(-1)); return; }
+      lines.push(...(head ? [...list.slice(0, Math.max(0, free - 1)), more(what)] : [T.faint(`… ${list.length - free + 1} earlier`), ...list.slice(-(free - 1))]));
+    };
+    const busyLine = (tree) => cut(`${T.yellow(SPIN[frame % SPIN.length])} ${T.muted(tree?.now || '')}`.trimEnd(), IW);
+    const steps = (agent, logName, idle) => {
+      const tree = readTree(agent, logName);
+      if (tree === null) return [T.faint('(this CLI reports only when it finishes)')];
+      if (!tree.items.length) return [T.faint(idle)];
+      return treeLines(T, tree.items, { frame });
+    };
+    const report = (t, label = 'Report') => [`${T.bold(label)}  ${T.muted(`${t.assignee} on ${t.id}${t.durationMs ? ` · ${fmtDuration(t.durationMs)}` : ''}`)}`, ...wrapText(t.result, IW, '').map((l) => md(T, l))];
     if (focus?.type === 'node' && run.nodes[focus.id]) {
       const n = run.nodes[focus.id];
       title = `${T.bold('Activity')} ${T.faint('·')} ${T.vendor(n.agent, focus.id)}`;
       sub = statusCell(n, T, now, frame);
+      const busy = BUSY.has(n.status);
       if (n.task) lines.push(T.muted(cut(n.task, IW)));
-      const st = stepsFor(snap, n.agent, n.log, readLog);
-      if (st === null) lines.push(T.faint('(this CLI reports only when it finishes)'));
-      else if (!st.length) lines.push(T.faint(n.status === 'idle' || n.status === 'waiting' ? '(not started)' : '(nothing yet)'));
-      else lines.push(...st.slice(-(actH - 3 - lines.length)).map((s) => stepStyle(T, s)));
-      if (['working', 'planning', 'reviewing'].includes(n.status)) lines.push(T.yellow(SPIN[frame % SPIN.length]));
+      const latest = (run.tasks || []).filter((t) => t.assignee === focus.id && t.result).at(-1);
+      if (!busy && latest) { lines.push(''); fit(report(latest, 'Last report'), { head: true, what: 'the rest of the report' }); }
+      else {
+        const all = steps(n.agent, n.log, n.status === 'idle' || n.status === 'waiting' ? '(not started)' : '(nothing yet)');
+        fit(busy ? all.slice(-Math.max(1, room - lines.length - 1)) : all);
+        if (busy && lines.length < room) lines.push(busyLine(readTree(n.agent, n.log)));
+      }
+    } else if (focus?.type === 'sub') {
+      const n = run.nodes[focus.node] || {};
+      const it = findSub(readTree(n.agent, focus.log || n.log)?.items, focus.id);
+      title = `${T.bold('Sub-agent')} ${T.faint('·')} ${T.vendor(n.agent, focus.node)}`;
+      if (it) {
+        sub = it.status === 'running' ? T.yellow(`${SPIN[frame % SPIN.length]} running`) : it.status === 'failed' ? T.red('✗ failed') : T.green('✓ done');
+        lines.push(`${T.magenta('⑂')} ${T.bold(it.title)}`);
+        const meta = subMeta(it);
+        if (meta) lines.push(T.faint(meta));
+        if (it.prompt) lines.push(...wrapText(it.prompt, IW, '').slice(0, 3).map((l) => T.muted(l)));
+        lines.push(T.faint('─'.repeat(Math.min(IW, 30))));
+        if (it.status !== 'running' && (it.report || it.summary)) fit(wrapText(it.report || it.summary, IW, '').map((l) => md(T, l)), { head: true, what: 'the rest of its report' });
+        else {
+          fit(treeLines(T, it.items, { frame }).concat(nowOf(it) ? [T.muted(`${nowOf(it)}…`)] : []));
+          if (it.status === 'running' && lines.length < room) lines.push(T.yellow(SPIN[frame % SPIN.length]));
+        }
+      } else lines.push(T.faint('(this sub-agent is no longer in the log)'));
     } else if (focus?.type === 'task') {
       const t = (run.tasks || []).find((x) => x.id === focus.id);
       if (t) {
@@ -301,21 +493,54 @@ export function renderDashboard(snap, { width = 100, height = 34, color = true, 
         title = `${T.bold('Activity')} ${T.faint('·')} ${T.bold(t.id)} ${T.vendor(n.agent, t.assignee)}`;
         sub = (ICON(T, frame)[t.status] || '') + ' ' + T.muted(t.status);
         if (t.prompt) lines.push(...wrapText(t.prompt, IW, '').slice(0, 2).map((l) => T.muted(l)), T.faint('─'.repeat(Math.min(IW, 30))));
-        const st = stepsFor(snap, n.agent, t.log, readLog);
-        if (st === null) lines.push(T.faint('(this CLI reports only when it finishes)'));
-        else if (!st.length) lines.push(T.faint(t.status === 'waiting' ? '(waiting for its turn)' : '(nothing yet)'));
-        else lines.push(...st.slice(-(actH - 3 - lines.length)).map((s) => stepStyle(T, s)));
-        if (t.status === 'running') lines.push(T.yellow(SPIN[frame % SPIN.length]));
+        if (t.result && t.status !== 'running') fit(report(t), { head: true, what: 'the rest of the report' });
+        else {
+          fit(steps(n.agent, t.log, t.status === 'waiting' ? '(waiting for its turn)' : '(nothing yet)'));
+          if (t.status === 'running' && lines.length < room) lines.push(T.yellow(SPIN[frame % SPIN.length]));
+        }
+      }
+    } else if (focus?.type === 'msg') {
+      const m = msgs.find((x) => x.seq === focus.id);
+      if (m) {
+        title = `${T.bold('Message')} ${T.faint('·')} ${T.muted(m.kind || 'msg')}`;
+        sub = T.muted(timeOf(m));
+        fit(messageLines(T, snap, m, IW), { head: true, what: 'the rest' });
       }
     }
     rightCol.push(...box(T, { title, right: sub, lines, width: RW, height: actH, active: Boolean(sel) }));
+  }
+
+  // ---- messages: the newest at the bottom; a picked one stays in view (and opens up when there is no side panel)
+  {
+    const MW = wide ? LW : W;
     const mH = Math.max(4, bodyH - left.length);
-    const shownMsgs = msgs.slice(-(mH - 2));
-    left.push(...box(T, { title: T.bold('Messages'), right: T.muted('the team bus'), lines: shownMsgs.length ? shownMsgs.map((m) => msgLine(m, T, run?.nodes, LW - 4)) : [T.faint('(quiet)')], width: LW, height: mH }));
-  } else {
-    const mH = Math.max(4, bodyH - left.length);
-    const shownMsgs = msgs.slice(-(mH - 2));
-    left.push(...box(T, { title: T.bold('Messages'), right: T.muted('the team bus — every agent reads and writes it'), lines: shownMsgs.length ? shownMsgs.map((m) => msgLine(m, T, run?.nodes, W - 4)) : [T.faint('(quiet)')], width: W, height: mH }));
+    const room = mH - 2;
+    const pickedSeq = sel?.type === 'msg' ? sel.id : null;
+    const lines = [];
+    let selAt = -1;
+    let selEnd = -1;
+    for (const m of msgs) {
+      if (m.seq === pickedSeq) selAt = lines.length;
+      const line = msgLine(m, T, run?.nodes, MW - 4);
+      lines.push(line);
+      if (m.seq === pickedSeq && !wide) {
+        // No side panel: the picked message opens up under its line (with the task's report for a result).
+        const full = messageLines(T, snap, m, MW - 8).slice(2);
+        if (full.length > 1 || vlen(line) > MW - 4) {
+          const cap = Math.max(1, Math.min(10, room - 2));
+          const shown = full.length > cap ? [...full.slice(0, cap - 1), T.faint(`… ${full.length - cap + 1} more lines: ⏎ reads it all`)] : full;
+          lines.push(...shown.map((l) => `    ${T.faint('│')} ${l}`));
+        }
+      }
+      if (m.seq === pickedSeq) selEnd = lines.length;
+    }
+    let start = Math.max(0, lines.length - room);
+    if (selAt >= 0 && selAt < start) start = selAt;
+    if (selEnd > start + room) start = Math.max(0, selEnd - room);
+    const shownLines = lines.slice(start, start + room);
+    const blocked = msgs.filter(isBlocker).length;
+    const rightText = [blocked ? T.yellow(`${blocked} blocked`) : '', T.muted(msgs.length ? `${msgs.length} message${msgs.length === 1 ? '' : 's'}` : 'the team bus'), interactive && msgs.length ? T.faint(pickedSeq != null ? '⏎ read' : '↑ to read') : ''].filter(Boolean).join(T.faint(' · '));
+    left.push(...box(T, { title: T.bold('Messages'), right: rightText, lines: shownLines.length ? shownLines : [T.faint('(quiet)')], width: MW, height: mH, selectRow: selAt >= 0 ? selAt - start : -1, active: selAt >= 0 }));
   }
 
   // pad the left column to the body height so the key bar sits at the bottom
@@ -333,9 +558,10 @@ export function renderDashboard(snap, { width = 100, height = 34, color = true, 
   const canFollow = interactive && steer && followUpTarget(snap);
   const canApprove = interactive && steer && approvalTarget(snap);
   const keys = interactive && run
-    ? [...(canApprove ? [['a', 'approve plan'], ['e', 'change it']] : []), ['↑↓', 'select'], ['⏎', 'open'], ...(canSteer ? [['m', 'message']] : []), ...(canRevise ? [['r', 'revise']] : []), ...(canFollow ? [['c', 'continue']] : []), ...(canChat ? [['m', `talk to ${canChat.to}`]] : []), ...(run.brief ? [['b', 'brief']] : []), ['q', quitLabel]]
+    ? [...(canApprove?.ask ? [['y', 'allow'], ['a', 'always'], ['n', 'no']] : canApprove ? [['a', 'approve plan'], ['e', 'change it']] : []), ['↑↓', 'select'], ['⏎', sel?.type === 'msg' ? 'read' : 'open'], ...(canSteer ? [['m', 'message']] : []), ...(canRevise ? [['r', 'revise']] : []), ...(canFollow ? [['c', 'continue']] : []), ...(canChat ? [['m', `talk to ${canChat.to}`]] : []), ...(run.brief ? [['b', 'brief']] : []), ['q', quitLabel]]
     : [['q', 'quit'], ...(run ? [] : [['headagent', 'start a team']])];
-  const waiting = run?.planApproval?.status === 'pending' && !run.ended ? T.yellow(`The lead's plan (${run.planApproval.tasks} task(s), in Messages) waits for your OK.`) : '';
+  const asking = run && !run.ended ? pendingAsks(run) : [];
+  const waiting = asking.length ? T.yellow(`${asking[0].node} waits for your answer${asking.length > 1 ? ` (+${asking.length - 1})` : ''}`) : run?.planApproval?.status === 'pending' && !run.ended ? T.yellow(`Plan waits for your OK (${run.planApproval.tasks} tasks)`) : '';
   const bar = compose ? composeBar(T, compose, W) : keyBar(T, keys, notice || waiting || endMsg || (run ? T.faint(run.ended ? 'report in .headagent/runs/' : 'headagent log -f for every message') : ''), W);
   return [header, ...body.slice(0, bodyH), bar].map((l) => cut(l, W)).join('\n');
 }
@@ -359,14 +585,21 @@ export function dashKey(state, key, count, tabs = 1, target = null, revise = nul
     }
     if (!submit) return { ...s, compose: { ...s.compose, text } };
     const msg = text.trim();
+    // Saying no to a question: the reason is optional, Enter with nothing typed just says no.
+    if (s.compose.deny) return { ...s, compose: null, send: { ask: s.compose.deny, allow: false, note: msg } };
     return msg ? { ...s, compose: null, send: { to: s.compose.to, task: s.compose.task, text: msg, ...(s.compose.revise ? { revise: true } : {}), ...(s.compose.chat ? { chat: true } : {}), ...(s.compose.followUp ? { followUp: true } : {}), ...(s.compose.planChange ? { planChange: true } : {}) } } : { ...s, compose: null };
   }
   const up = key === '\u001b[A' || key === 'k';
   const down = key === '\u001b[B' || key === 'j';
   if (key === 'q' || key === '\u0003') return { ...s, quit: true };
   // A plan waiting for approval: a approves it, e writes the change the lead should make.
-  if (approval && key === 'a') return { ...s, send: { approve: true } };
-  if (approval && key === 'e') return { ...s, compose: { to: approval.lead, text: '', planChange: true } };
+  if (approval?.ask) {
+    if (key === 'y') return { ...s, send: { ask: approval.ask.id, allow: true } };
+    if (key === 'a') return { ...s, send: { ask: approval.ask.id, allow: true, always: true } };
+    if (key === 'n') return { ...s, compose: { to: approval.ask.node, text: '', deny: approval.ask.id } };
+  }
+  if (approval?.lead && key === 'a') return { ...s, send: { approve: true } };
+  if (approval?.lead && key === 'e') return { ...s, compose: { to: approval.lead, text: '', planChange: true } };
   if (key === 'm' && target) return { ...s, compose: { to: target.to, task: target.task || null, text: '' } };
   if (key === 'r' && revise) return { ...s, compose: { to: revise.to, task: revise.task || null, text: '', revise: true } };
   if (key === 'm' && chat && s.view !== 'text') return { ...s, compose: { to: chat.to, task: chat.task || null, text: '', chat: true } };
@@ -425,6 +658,8 @@ function diffLines(T, patch) {
 /** Tabs of the detail view for a pick. */
 export function detailTabs(sel, view = 'detail') {
   if (view === 'brief') return ['Brief'];
+  if (sel?.type === 'msg') return ['Message'];
+  if (sel?.type === 'sub') return ['Sub-agent'];
   return sel?.type === 'task' ? ['Overview', 'Activity', 'Diff'] : ['Overview', 'Activity'];
 }
 
@@ -443,13 +678,25 @@ export function renderDetail(snap, sel, { width = 100, height = 34, color = true
   const IW = W - 4;
   const body = [];
   const heading = (t, extra = '') => { if (body.length) body.push(''); body.push(`${T.bold(t)}${extra ? `  ${T.muted(extra)}` : ''}`); };
+  const readTree = (agent, logName) => treeFor(snap, agent, logName, readLog);
   const activity = (agent, logName, live) => {
-    const st = stepsFor(snap, agent, logName, readLog);
-    if (snap.demo && st?.length) body.push(T.faint('(simulated)'));
-    if (st === null) body.push(T.faint('This CLI reports only when it finishes; its answer is under Overview.'));
-    else if (!st.length) body.push(T.faint('(nothing yet)'));
-    else body.push(...st.map((s) => stepStyle(T, s)));
-    if (live) body.push(T.yellow(SPIN[frame % SPIN.length]));
+    const tree = readTree(agent, logName);
+    if (snap.demo && tree?.items.length) body.push(T.faint('(simulated)'));
+    if (tree === null) body.push(T.faint('This CLI reports only when it finishes; its answer is under Overview.'));
+    else if (!tree.items.length) body.push(T.faint('(nothing yet)'));
+    else body.push(...treeLines(T, tree.items, { frame, expand: true }));
+    if (live) body.push(`${T.yellow(SPIN[frame % SPIN.length])} ${T.muted(tree?.now || '')}`.trimEnd());
+  };
+  const subList = (agent, logName) => {
+    const subs = (readTree(agent, logName)?.items || []).filter((x) => x.kind === 'sub');
+    if (!subs.length) return;
+    heading('Sub-agents', `${subs.length} started by this agent · the Activity tab shows what each did`);
+    for (const it of subs) {
+      const meta = subMeta(it);
+      body.push(`${subIcon(T, it, frame)} ${T.magenta('⑂')} ${T.bold(it.title)}${meta ? `  ${T.faint(meta)}` : ''}`);
+      const line = it.status === 'running' ? it.now && `${it.now}…` : it.summary;
+      if (line) body.push(...wrapText(line, IW, '    ').map((l) => T.muted(l)));
+    }
   };
   let title = '';
   let right = '';
@@ -472,6 +719,9 @@ export function renderDetail(snap, sel, { width = 100, height = 34, color = true
           const icon = ICON(T, frame);
           for (const t of mine) body.push(`${icon[t.status] || T.faint('○')} ${T.bold(t.id)} ${t.title}${t.durationMs ? T.muted(`  ${fmtDuration(t.durationMs)}`) : ''}`);
         }
+        subList(n.agent, n.log);
+        const latest = mine.filter((t) => t.result).at(-1);
+        if (latest) { heading('Last report', `${latest.id} · ${latest.title}`); body.push(...wrapText(latest.result, IW, '').map((l) => md(T, l))); }
       } else activity(n.agent, n.log, ['working', 'planning', 'reviewing'].includes(n.status));
     }
   } else if (sel?.type === 'task') {
@@ -491,6 +741,7 @@ export function renderDetail(snap, sel, { width = 100, height = 34, color = true
         }
         if (t.result) { heading('Report', `${t.assignee}'s answer`); body.push(...wrapText(t.result, IW, '').map((l) => md(T, l))); }
         if (t.merge) { heading('Worktree'); body.push(...wrapText(t.merge, IW, '')); }
+        subList(n.agent, t.log);
       } else if (which === 'Activity') activity(n.agent, t.log, t.status === 'running');
       else {
         const patch = t.patch ? readLog(t.patch) : null;
@@ -498,6 +749,26 @@ export function renderDetail(snap, sel, { width = 100, height = 34, color = true
         else body.push(T.muted(t.status === 'running' || t.status === 'waiting' ? 'The diff appears when the task finishes.' : t.mode === 'read' ? 'A read-only task changes no files.' : 'No changes recorded for this task.'));
       }
     }
+  } else if (sel?.type === 'sub') {
+    const n = run.nodes?.[sel.node] || {};
+    const it = findSub(readTree(n.agent, sel.log || n.log)?.items, sel.id);
+    title = `${T.magenta('⑂')} ${T.bold(it?.title || 'sub-agent')}  ${T.muted('run by')} ${T.vendor(n.agent, sel.node)}`;
+    if (!it) body.push(T.muted('This sub-agent is no longer in the log of its agent (it moved on to another task).'));
+    else {
+      right = it.status === 'running' ? T.yellow(`${SPIN[frame % SPIN.length]} running`) : it.status === 'failed' ? T.red('✗ failed') : T.green('✓ done');
+      const meta = [it.type && `${T.muted('type')} ${it.type}`, it.tools && `${T.muted('tools')} ${it.tools}`, it.tokens && `${T.muted('tokens')} ${tok(it.tokens).replace(' tok', '')}`, it.ms && `${T.muted('time')} ${fmtDuration(it.ms)}`].filter(Boolean);
+      if (meta.length) body.push(meta.join('    '));
+      if (it.prompt) { heading('Asked to', `what ${sel.node} told it`); body.push(...wrapText(it.prompt, IW, '').map((l) => md(T, l))); }
+      heading('Activity');
+      const steps = treeLines(T, it.items, { frame, expand: true });
+      body.push(...(steps.length ? steps : [T.faint('(nothing yet)')]));
+      if (it.status === 'running') body.push(nowOf(it) ? T.muted(`${nowOf(it)}…`) : T.yellow(SPIN[frame % SPIN.length]));
+      if (it.report || it.summary) { heading('Report', `what it told ${sel.node}`); body.push(...wrapText(it.report || it.summary, IW, '').map((l) => md(T, l))); }
+    }
+  } else if (sel?.type === 'msg') {
+    const m = (snap.messages || []).find((x) => x.seq === sel.id);
+    title = m ? `${T.bold('Message')}  ${T.muted(m.kind || 'msg')}` : T.bold('Message');
+    if (m) { right = T.muted(timeOf(m)); body.push(...messageLines(T, snap, m, IW)); } else body.push(T.muted('(this message is gone from the window)'));
   }
 
   const tabBar = tabs.length > 1 ? tabs.map((x) => (x === which ? T.accent(T.bold(`▍${x}`)) : T.muted(` ${x}`))).join('   ') : '';
@@ -561,16 +832,39 @@ export async function liveDashboard(getSnap, { interval = 250, signal, done, out
   let talking = null; // { to, started }: an agent answering you after the run
   const readLog = (name) => (current?.root && current.run?.id ? readText(join(current.root, '.headagent', 'runs', current.run.id, name)) : null);
   let redraw = () => {};
+  // What you picked is kept as the row itself, not its place: sub-agents and messages come and go,
+  // and the pick must stay on the same thing (a finished sub-agent hands it back to its agent).
+  const rowsOf = (snap) => (snap ? selectables(snap, { readTree: (agent, logName) => treeFor(snap, agent, logName, readLog) }) : []);
+  const resync = () => {
+    if (!current || ui.view !== 'main') return;
+    const list = rowsOf(current);
+    if (!ui.pick) { if (ui.selected >= list.length) ui.selected = -1; return; }
+    let i = list.findIndex((x) => selKey(x) === selKey(ui.pick));
+    if (i < 0 && ui.pick.type === 'sub') i = list.findIndex((x) => x.type === 'node' && x.id === ui.pick.node);
+    if (i < 0) i = Math.min(ui.selected, list.length - 1);
+    ui.selected = i;
+    ui.pick = i >= 0 ? list[i] : null;
+  };
   const onKey = (k) => {
-    const sel = current && ui.selected >= 0 ? selectables(current)[ui.selected] : null;
+    resync();
+    const sel = ui.pick || null;
     // steer: a live run you can message (m); never a replay or the demo.
     const target = steer && current?.root && ui.view !== 'brief' ? steerTarget(current, sel) : null;
     const revise = steer && current?.root && ui.view !== 'brief' ? reviseTarget(current, sel) : null;
     const chat = steer && current?.root ? (ui.view === 'text' && ui.page?.to ? { to: ui.page.to, chat: true } : ui.view !== 'brief' ? chatTarget(current, sel) : null) : null;
     const follow = steer && current?.root && ui.view === 'main' ? followUpTarget(current) : null;
     const approval = steer && current?.root ? approvalTarget(current) : null;
-    ui = dashKey(ui, String(k), current ? selectables(current).length : 0, detailTabs(sel, ui.view).length, target, revise, chat, follow, approval);
-    if (ui.send?.approve || ui.send?.planChange) {
+    const wasMain = ui.view === 'main';
+    ui = dashKey(ui, String(k), rowsOf(current).length, detailTabs(sel, ui.view).length, target, revise, chat, follow, approval);
+    if (wasMain) ui.pick = ui.selected >= 0 ? rowsOf(current)[ui.selected] || null : null;
+    if (ui.send?.ask) {
+      const { ask, allow, always, note } = ui.send;
+      try {
+        const a = answerApproval(current.root, { runId: current.run?.id, id: ask, allow, always, note, from });
+        notice = { text: allow ? T.green(`✓ ${a.node} may ${a.title}${always ? ' (always, this run)' : ''}`) : T.yellow(`✗ told ${a.node} no`), until: Date.now() + 5000 };
+      } catch (e) { notice = { text: T.red(e.message), until: Date.now() + 5000 }; }
+      delete ui.send;
+    } else if (ui.send?.approve || ui.send?.planChange) {
       const { text, planChange } = ui.send;
       import('./team.js').then(({ answerPlan }) => {
         answerPlan(current.root, { runId: current.run?.id, ...(planChange ? { change: text } : { approve: true }), from });
@@ -620,7 +914,8 @@ export async function liveDashboard(getSnap, { interval = 250, signal, done, out
   try {
     const paint = (advance) => {
       const opts = { width: (out.columns || 101) - 1, height: out.rows || 34, color, now: now(), frame: advance ? frame++ : frame };
-      const sel = ui.selected >= 0 ? selectables(current)[ui.selected] : null;
+      resync();
+      const sel = ui.pick || null;
       const busyNote = talking ? T.accent(`${SPIN[frame % SPIN.length]} ${talking.to} is answering… ${Math.round((Date.now() - talking.started) / 1000)}s`) : '';
       const talk = { steer: steer && Boolean(raw) && Boolean(current?.root), compose: ui.compose || null, notice: busyNote || (notice && Date.now() < notice.until ? notice.text : ''), quitLabel };
       const screen = ui.view === 'text' && ui.page
@@ -632,9 +927,14 @@ export async function liveDashboard(getSnap, { interval = 250, signal, done, out
       out.write(`${ESC}H${screen.split('\n').map((l) => `${l}${ESC}K`).join('\n')}${ESC}J`);
     };
     redraw = () => { if (current && !quit) paint(false); };
+    let rang = new Set();
     for (;;) {
       const snap = getSnap();
       current = snap;
+      // A new question rings the terminal's bell once, so you hear it from another window.
+      const asked = pendingAsks(snap?.run).map((a) => a.id);
+      if (asked.some((id) => !rang.has(id))) out.write('\x07');
+      rang = new Set(asked);
       paint(true);
       if (ui.view !== 'main') last = renderDashboard(snap, { width: (out.columns || 101) - 1, height: out.rows || 34, color, now: now(), frame, readLog });
       if (quit || signal?.aborted) break;
@@ -675,6 +975,25 @@ const DEMO_STEPS = {
   audit: [[51, '$ git diff'], [52, '$ npm test'], [54, 'read test/rateLimit.test.ts'], [56, '› Approve: the diff matches the reports']],
 };
 
+// Sub-agents the simulated agents start: [log, after step #, { title, type, prompt, from, to, steps, summary, tokens }].
+const DEMO_SUBS = [
+  ['lead-plan', 1, { title: 'Map the API surface', type: 'Explore', prompt: 'List every route under /api and the middleware each one passes through.', from: 1, to: 4, steps: [[1.5, 'search router.'], [2, 'read src/routes/index.ts'], [3, 'read src/routes/keys.ts']], summary: '14 routes under /api, all behind auth(); none rate-limited yet.', tokens: 9_400 }],
+  ['T3', 1, { title: 'Probe IPv6 rotation', type: 'general-purpose', prompt: 'Can a client rotate IPv6 addresses inside one /64 to get fresh buckets? Read the key function and try it in a test.', from: 21, to: 26, steps: [[21, 'read src/middleware/rateLimit.ts'], [22, 'create /tmp/ipv6-probe.test.ts'], [24, '$ npm test -- ipv6-probe'], [25, 'delete /tmp/ipv6-probe.test.ts']], summary: 'No bypass: addresses are keyed by their /64, so rotation inside it shares one bucket.', tokens: 18_200 }],
+  ['T3', 2, { title: 'Spoof X-Forwarded-For', type: 'general-purpose', prompt: 'Send requests with forged X-Forwarded-For from an untrusted peer and check which bucket they land in.', from: 22, to: 27, steps: [[22, 'search trustedProxies'], [23, 'read src/config.ts'], [25, '$ npm test -- rateLimit']], summary: 'Forged headers from untrusted peers are ignored; the peer address is used.', tokens: 12_700 }],
+];
+
+function demoTree(log, steps, sec) {
+  const items = steps.map((text) => ({ kind: 'step', text }));
+  const subs = DEMO_SUBS.filter(([l, , d]) => l === log && d.from <= sec);
+  subs.forEach(([, after, d], i) => {
+    const running = sec < d.to;
+    const kids = d.steps.filter(([t]) => t <= sec).map(([, text]) => ({ kind: 'step', text }));
+    const sub = { kind: 'sub', id: `demo-${log}-${i}`, title: d.title, type: d.type, prompt: d.prompt, status: running ? 'running' : 'done', items: kids, tools: kids.length, tokens: Math.round(d.tokens * Math.min(1, (sec - d.from) / (d.to - d.from))), ms: Math.round((Math.min(sec, d.to) - d.from) * 1000), now: running ? kids.at(-1)?.text : null, summary: running ? null : d.summary, report: running ? null : d.summary };
+    items.splice(Math.min(items.length, after + i), 0, sub);
+  });
+  return { items };
+}
+
 export function demoRun({ start = Date.now() } = {}) {
   const N = (name, agent, model, label, depth, parent, last, prefix, role, mode = 'write') =>
     ({ name, agent, model, label, depth, parent, last, prefix, role, mode, status: 'idle', task: null, since: null, costUsd: 0, tokens: 0, runs: 0 });
@@ -685,7 +1004,7 @@ export function demoRun({ start = Date.now() } = {}) {
     frontend: N('frontend', 'antigravity', 'gemini-4-hydrogen-medium', 'Antigravity · gemini-4-hydrogen-medium', 1, 'lead', false, '', 'leads the UI sub-team'),
     ui: N('ui', 'opencode', 'ollama/qwen2.5-coder:14b', 'OpenCode · ollama/qwen2.5-coder:14b', 2, 'frontend', false, '│  ', 'components (local model)'),
     a11y: N('a11y', 'claude', 'claude-haiku-5-5', 'Claude Code · claude-haiku-5-5', 2, 'frontend', true, '│  ', 'accessibility audit', 'read'),
-    review: N('review', 'claude', 'claude-sonnet-5-5', 'Claude Code · claude-sonnet-5-5', 1, 'lead', true, '', 'security review', 'read'),
+    review: N('review', 'claude', 'claude-sonnet-5-6', 'Claude Code · claude-sonnet-5-6', 1, 'lead', true, '', 'security review', 'read'),
   };
   const goal = 'Add rate limiting to the public API and show a friendly retry banner in the web app';
   const iso = (s) => new Date(start + s * 1000).toISOString();
@@ -774,7 +1093,8 @@ export function demoRun({ start = Date.now() } = {}) {
       // Simulated live activity: which steps each agent has taken by now.
       const steps = Object.fromEntries(Object.entries(DEMO_STEPS).map(([k, list]) => [k, list.filter(([s]) => s <= sec).map(([, st]) => st)]));
       for (const n of Object.values(run.nodes)) n.log = n.name === 'lead' ? (sec >= 43 ? 'lead-review' : 'lead-plan') : n.name === 'auditor' ? 'audit' : (run.tasks.filter((t) => t.assignee === n.name && t.startedAt).at(-1)?.id || null);
-      return { run, messages, leases: run.leases, demo: true, steps };
+      const trees = Object.fromEntries(Object.entries(steps).map(([k, list]) => [k, demoTree(k, list, sec)]));
+      return { run, messages, leases: run.leases, demo: true, steps, trees };
     },
   };
 }

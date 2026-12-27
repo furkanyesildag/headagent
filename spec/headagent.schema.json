@@ -112,7 +112,14 @@
     },
     "gates": {
       "type": "array",
-      "description": "Quality gates for `headagent team`: shell commands (e.g. \"npm test\") every writing task must pass where it worked. A failure goes back to the member to fix once (HEADAGENT_GATE_RETRIES), then the task fails. `--gate` overrides them for a run.",
+      "description": "Quality gates for `headagent team`: shell commands (e.g. \"npm test\") every writing task must pass where it worked. A failure goes back to the member to fix once (HEADAGENT_GATE_RETRIES), then the task fails. `--gate` overrides them for a run. Left out, an Xcode project is built after every writing task; an empty list turns that off.",
+      "items": {
+        "type": "string"
+      }
+    },
+    "allowCommands": {
+      "type": "array",
+      "description": "More commands Claude Code members may run in check and write mode, besides the built-in tests and build tools (e.g. \"bazel test\"). Each is a command prefix; entries with shell operators are ignored.",
       "items": {
         "type": "string"
       }

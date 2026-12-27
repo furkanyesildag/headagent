@@ -19,6 +19,7 @@ const reviews = Number(read('reviews', '0'));
 const role = (prompt.match(/Your role: ([^.]+)\./) || [])[1] || '-';
 const started = Date.now();
 if (state) appendFileSync(join(state, 'calls.log'), `${name}|${process.env.HEADAGENT_AGENT}|${process.env.HEADAGENT_DEPTH}|${role}|${model}\n`);
+if (state) appendFileSync(join(state, 'prompts.log'), `${JSON.stringify({ who: process.env.HEADAGENT_AGENT, prompt })}\n`);
 if (state) appendFileSync(join(state, 'cwd.log'), `${process.env.HEADAGENT_AGENT}|${process.cwd()}|${process.env.HEADAGENT_ROOT}\n`);
 // "FAKE_WRITE path content" in the prompt: write that file in the current directory (like an agent editing).
 for (const [, f, c] of prompt.matchAll(/FAKE_WRITE (\S+) (\S+)/g)) writeFileSync(join(process.cwd(), f), `${c}\n`);
@@ -37,6 +38,8 @@ function out(result, extra = {}) {
 if (prompt.includes('PLEASE_FAIL')) { process.stderr.write('boom\n'); process.exit(3); }
 // A session that no longer exists (expired, another machine): the CLI refuses to resume it.
 if (resumed.startsWith('gone-')) { process.stderr.write(`No conversation found with session ID: ${resumed}\n`); process.exit(1); }
+// A session the model will not go on with: it answers, but only to ask for a new one.
+if (resumed.startsWith('dead-')) { process.stdout.write(`${JSON.stringify({ type: 'result', result: 'API Error: cannot help with this. Start a new session to continue.', is_error: true, usage: { input_tokens: 9, output_tokens: 9 } })}\n`); process.exit(1); }
 if (state && prompt.includes('<conversation-so-far>')) appendFileSync(join(state, 'saw-digest.log'), `${process.env.HEADAGENT_AGENT}|${(prompt.match(/Follow-up 1 from [^:]+: ([^\n]+)/) || [])[1] || '-'}\n`);
 if (state && /Your recap of the conversation/.test(prompt)) appendFileSync(join(state, 'saw-recap.log'), `${process.env.HEADAGENT_AGENT}|${(prompt.match(/Your recap of the conversation[^\n]*\n([^\n]+)/) || [])[1]}\n`);
 if (state && prompt.includes('<project-memory>')) appendFileSync(join(state, 'saw-memory.log'), `${process.env.HEADAGENT_AGENT}|${(prompt.match(/<project-memory>\n[^\n]*\n([\s\S]*?)\n<\/project-memory>/) || [])[1]?.split('\n').join(' ; ')}\n`);
@@ -69,7 +72,9 @@ else if (prompt.includes('reached your step limit')) {
 } else if (prompt.includes('make sure you understand exactly what the human wants')) {
   // Lead, interviewing the human: one round of questions, then the brief with the answers in it.
   const answered = [...prompt.matchAll(/Answer: (.+)/g)].map((m) => m[1]);
-  if (!answered.length) out('Two things to settle.\n```json\n{"questions":[{"id":"q1","title":"Empty input","question":"What should slugify return for an empty string?","options":["empty string","throw"],"recommended":"empty string"},{"id":"q2","title":"Accents","question":"Strip accents?","recommended":"yes"}]}\n```');
+  // "FAKE_TWO_ROUNDS" in the goal: a second round (one question) once the first is answered.
+  if (answered.length === 2 && prompt.includes('FAKE_TWO_ROUNDS')) out('One more.\n```json\n{"questions":[{"id":"q3","title":"Max length","question":"Cap the length?","options":["no cap","80"],"recommended":"no cap"}]}\n```');
+  else if (!answered.length) out('Two things to settle.\n```json\n{"questions":[{"id":"q1","title":"Empty input","question":"What should slugify return for an empty string?","options":["empty string","throw"],"recommended":"empty string"},{"id":"q2","title":"Accents","question":"Strip accents?","recommended":"yes"}]}\n```');
   else out(`\`\`\`json\n${JSON.stringify({ done: true, brief: `## Brief\nDecisions: ${answered.join(' | ')}\n- [ ] tests pass` })}\n\`\`\``);
 } else if (prompt.includes('split the goal into tasks for your team')) {
   if (state && prompt.includes('<brief>')) appendFileSync(join(state, 'saw-brief.log'), 'plan\n');
@@ -92,5 +97,8 @@ else if (prompt.includes('reached your step limit')) {
   }
   if (/Relay log so far/.test(prompt)) result += ' [saw relay log]';
   if (/Results from the tasks yours depends on/.test(prompt)) result += ' [saw deps]';
+  // "FAKE_NOTE word" in its task: something it shares with the team.
+  const note = prompt.split('</task>')[0].match(/FAKE_NOTE (\S+)/);
+  if (note) result += `\n<team-notes>\n- ${note[1]}\n</team-notes>`;
   out(result);
 }

@@ -99,3 +99,41 @@ test('setup wires Copilot CLI, Qwen Code and Grok Build', async () => {
     if (prevCopilot !== undefined) process.env.COPILOT_HOME = prevCopilot;
   }
 });
+
+test('thinking level: --effort for Claude Code, model_reasoning_effort for Codex, nothing for the rest', () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'headagent-effort-'));
+  const claude = RUNNERS.claude.args('P', 'read', { model: 'opus', effort: 'high', cwd: tmp });
+  assert.deepEqual(claude.slice(claude.indexOf('--effort'), claude.indexOf('--effort') + 2), ['--effort', 'high']);
+  assert.ok(!RUNNERS.claude.args('P', 'read', { cwd: tmp }).includes('--effort'), 'no level: the CLI\'s own default');
+  assert.ok(!RUNNERS.claude.args('P', 'read', { effort: 'turbo', cwd: tmp }).includes('--effort'), 'an unknown level is not passed on');
+  const codex = RUNNERS.codex.args('P', 'write', { effort: 'xhigh', tmp });
+  assert.deepEqual(codex.slice(codex.indexOf('-c'), codex.indexOf('-c') + 2), ['-c', 'model_reasoning_effort=xhigh']);
+  assert.ok(codex.indexOf('-c') < codex.indexOf('P'));
+  assert.ok(!RUNNERS.codex.args('P', 'write', { effort: 'max', tmp }).includes('-c'), 'Codex has no "max"');
+  assert.ok(!RUNNERS.copilot.args('P', 'read', { effort: 'high' }).includes('--effort'));
+});
+
+test('a member that stopped at a refused command has not done its task', async () => {
+  const { RUNNERS, stoppedAtRefusal } = await import('../src/runners.js');
+  const line = (j) => JSON.stringify({ type: 'result', subtype: 'success', result: 'xcodebuild requires approval, so I stopped.', session_id: 's', ...j });
+  const p = RUNNERS.claude.parse(line({ num_turns: 2, permission_denials: [{ tool_name: 'Bash', tool_input: { command: 'xcodebuild -version' } }] }));
+  assert.deepEqual([p.turns, p.denials], [2, [{ tool: 'Bash', input: { command: 'xcodebuild -version' } }]]);
+  assert.equal(stoppedAtRefusal({ ok: true, ...p }), 'xcodebuild -version');
+  assert.equal(stoppedAtRefusal({ ok: true, turns: 80, denials: p.denials, output: 'Built the app; all 40 tests pass.' }), null, 'a refusal along the way of real work is not a stop');
+  assert.equal(stoppedAtRefusal({ ok: true, turns: 2, output: 'Done.' }), null);
+});
+
+test('timeouts: a long job that keeps talking runs on; a silent one is stopped as idle', async () => {
+  const { runAgent } = await import('../src/runners.js');
+  const agent = (code) => ({ agents: { x: { command: [process.execPath, '-e', code] } } });
+  // 2 s of work, a line every 100 ms: longer than the idle limit, never silent for it (with room for
+  // a busy machine to start Node).
+  const talky = await runAgent('x', 'p', { manifest: agent('let n=0;const t=setInterval(()=>{console.log("tick",n);if(++n>20){clearInterval(t);console.log("built")}},100)'), idleMs: 1500, timeoutMs: 5000 });
+  assert.equal(talky.ok, true, talky.error);
+  assert.match(talky.output, /built/);
+  const silent = await runAgent('x', 'p', { manifest: agent('setTimeout(()=>console.log("late"),3000)'), idleMs: 200, timeoutMs: 5000 });
+  assert.equal(silent.ok, false);
+  assert.match(silent.error, /no output for 1 min/);
+  const hard = await runAgent('x', 'p', { manifest: agent('setInterval(()=>console.log("."),20)'), idleMs: 5000, timeoutMs: 300 });
+  assert.match(hard.error, /Timed out after 0s/);
+});

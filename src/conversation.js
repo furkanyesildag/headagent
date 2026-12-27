@@ -56,6 +56,7 @@ export function writeConversation(root, rec) {
     '',
     (rec.recap || '_No recap yet._').trim(),
     '',
+    ...(rec.teamNotes?.length ? ['## Team memory', '', '<!-- What members decided, for whoever works next: you can edit it. -->', '', ...rec.teamNotes.map((n) => `- ${n.by}${n.task ? ` (${n.task})` : ''}: ${oneLine(n.text, 400)}`), ''] : []),
     '## Last review',
     '',
     truncate(String(rec.review || '_None yet._').trim(), 3000),
@@ -82,12 +83,14 @@ export function parseConversation(text, id = null) {
   };
   const recap = section('Recap');
   const review = section('Last review');
+  const teamNotes = section('Team memory').split('\n').map((l) => l.match(/^- ([^:(]+?)(?: \(([^)]+)\))?: (.+)$/)).filter(Boolean).map(([, by, task, text]) => ({ by, ...(task ? { task } : {}), text }));
   return {
     id: meta.id || id,
     goal: section('Goal'),
     brief: section('Brief') || null,
     recap: /^_No recap yet\._$/.test(recap) ? '' : recap,
     review: /^_None yet\._$/.test(review) ? '' : review,
+    teamNotes,
     meta,
   };
 }

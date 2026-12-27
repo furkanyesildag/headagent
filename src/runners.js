@@ -7,10 +7,11 @@
 //   "agents": { "codex": { "command": ["codex", "exec", "--sandbox", "workspace-write", "{prompt}"], "output": "text" } }
 
 import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, isAbsolute, join, resolve as resolvePath } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { SKILL_PLUGIN } from './skills.js';
 
 /** headagent's own CLI: the screen agent runs as `node bin/headagent.js screen run`. */
 export const HEADAGENT_BIN = fileURLToPath(new URL('../bin/headagent.js', import.meta.url));
@@ -42,10 +43,24 @@ function lastJson(stdout) {
 // Read mode may still look at history and the diff it is asked to review.
 export const GIT_READ_CMDS = ['git status', 'git diff', 'git log', 'git show'];
 export const VERIFY_CMDS = [
-  'npm test', 'npm run test', 'npm run lint', 'npm run build', 'npx tsc', 'pnpm test', 'pnpm run', 'yarn test', 'yarn run', 'bun test',
-  'node --test', 'pytest', 'python -m pytest', 'go test', 'go vet', 'cargo test', 'cargo check', 'cargo clippy', 'make test',
+  'npm test', 'npm run test', 'npm run lint', 'npm run build', 'npm run typecheck', 'npx tsc', 'pnpm test', 'pnpm run', 'yarn test', 'yarn run', 'bun test', 'bun run', 'deno test',
+  'node --test', 'pytest', 'python -m pytest', 'go test', 'go vet', 'go build', 'cargo test', 'cargo check', 'cargo clippy', 'cargo build', 'make test', 'make build', 'make check',
+  // Building is how a member knows its code compiles: Apple platforms, the JVM, .NET, Flutter, Elixir, Ruby, PHP, C/C++.
+  'xcodebuild', 'xcrun', 'xcodegen', 'tuist', 'swift build', 'swift test', 'swiftlint', 'swiftformat',
+  'gradle', './gradlew', 'mvn test', 'mvn verify', 'mvn compile', 'dotnet build', 'dotnet test', 'flutter test', 'flutter analyze', 'dart test', 'dart analyze',
+  'mix test', 'mix compile', 'bundle exec rspec', 'rspec', 'phpunit', 'vendor/bin/phpunit', 'cmake --build', 'ctest',
   ...GIT_READ_CMDS,
 ];
+
+/**
+ * The commands a member may run to check its work: the list above, plus the repository's own
+ * quality gates and any `allowCommands` in .headagent/headagent.json (its build, its test runner).
+ */
+export function verifyCmds(manifest = {}) {
+  const extra = [...(Array.isArray(manifest.allowCommands) ? manifest.allowCommands : []), ...(Array.isArray(manifest.gates) ? manifest.gates : [])]
+    .map((c) => String(c || '').trim()).filter((c) => c && !/[,()]/.test(c) && !/[;&|`$<>]/.test(c));
+  return [...new Set([...VERIFY_CMDS, ...extra])];
+}
 // Claude allows a compound command (`git status && cat a.js`) only when every part is allowed, and
 // its models look around with the shell, so plain read-only inspection is allowed in every mode.
 // mcp__headagent: the team's own tools (claim files, message a teammate), which -p mode would deny.
@@ -54,7 +69,7 @@ const CLAUDE_LOOK = [...LOOK_CMDS.map((c) => `Bash(${c}:*)`), 'mcp__headagent'];
 // `git -C <this repo> diff` too (models reach for it once a plain command was refused), never another path.
 const gitAt = (cwd) => (cwd && !/[,()]/.test(cwd) ? GIT_READ_CMDS.map((c) => `Bash(${c.replace(/^git /, `git -C ${cwd} `)}:*)`) : []);
 const CLAUDE_GIT_READ = (cwd) => [...GIT_READ_CMDS.map((c) => `Bash(${c}:*)`), ...gitAt(cwd), ...CLAUDE_LOOK].join(',');
-const CLAUDE_VERIFY_TOOLS = (cwd) => [...VERIFY_CMDS.map((c) => `Bash(${c}:*)`), ...gitAt(cwd), ...CLAUDE_LOOK].join(',');
+const CLAUDE_VERIFY_TOOLS = (cwd, cmds = VERIFY_CMDS) => [...cmds.map((c) => `Bash(${c}:*)`), ...gitAt(cwd), ...CLAUDE_LOOK].join(',');
 
 /** Told to every headless agent: only plain commands are pre-approved, so it shouldn't wrap them. */
 export const SHELL_HINT = 'You run headless in the repository\'s root directory, where only plain commands are pre-approved: run them there directly (`git status`, `git diff`, the project\'s test command), without `cd` or `git -C`, or they are refused.';
@@ -124,19 +139,109 @@ const ACTIVITY = {
   },
 };
 
-/** Readable steps from a chunk of a CLI's raw output (JSONL). Unknown agents and plain text give []. */
-export function activityOf(agent, text) {
+const SUB_TOOL = /^(agent|task)$/i;
+// A sub-agent's report without the tags Claude Code wraps around it.
+const cleanReport = (t) => String(t || '').split('\n').filter((l) => !/^\s*<\/?[\w-]+>\s*$/.test(l) && !/^\s*<[\w-]+>.*<\/[\w-]+>\s*$/.test(l)).join('\n').trim();
+/** Its first line worth reading: no markdown, no code fences; a heading ending in ":" takes the next line along. */
+const plainLine = (t) => {
+  const lines = cleanReport(t).split('\n').map((l) => l.replace(/[*`#>]/g, '').replace(/^\s*[-•]\s+/, '').trim()).filter((l) => l && !/^```/.test(l) && !/^[-_=]{3,}$/.test(l));
+  return lines[0]?.endsWith(':') && lines[1] ? `${lines[0]} ${lines[1]}` : lines[0] || '';
+};
+const resultText = (c) => (typeof c === 'string' ? c : Array.isArray(c) ? c.map((x) => x?.text || '').join('\n') : '');
+
+/**
+ * What an agent did, as a tree: its steps, and the sub-agents it started (Claude Code's Agent
+ * tool), each with its own steps, state, tool count, tokens, time and summary. A sub-agent can
+ * start sub-agents too. → { items: [{ kind: 'step', text } | { kind: 'sub', id, title, type,
+ * prompt, status: running|done|failed, items, tools, tokens, ms, now, summary }], now }
+ * `now` says what it is busy with when no step shows it: thinking (and how much), or writing.
+ */
+export function activityTree(agent, text) {
   const fn = ACTIVITY[agent];
-  const steps = [];
+  const root = { items: [], now: '' };
+  const subs = new Map();
+  const newSub = (id, input = {}) => {
+    const sub = { kind: 'sub', id, title: firstLine(input.description) || firstLine(input.prompt) || 'sub-agent', type: input.subagent_type || null, prompt: String(input.prompt || ''), status: 'running', items: [], tools: 0, tokens: 0, ms: 0, now: '', summary: '', report: '' };
+    subs.set(id, sub);
+    return sub;
+  };
+  // Where an event belongs: the sub-agent it names, else the agent itself. A sub-agent whose start
+  // was not in the log (a log read from the middle) still gets its own branch.
+  const into = (parent) => {
+    if (!parent) return root;
+    if (!subs.has(parent)) root.items.push(newSub(parent));
+    return subs.get(parent);
+  };
+  const step = (t) => (t ? { kind: 'step', text: t } : null);
   for (const line of String(text).split('\n')) {
     if (!line.startsWith('{')) continue;
     let e;
     try { e = JSON.parse(line); } catch { continue; }
     // headagent's own marker in a task log: someone steered the agent at this point (see steerMarker).
-    if (e.type === STEER_EVENT) { steps.push(`✉ ${e.from || 'human'}: ${firstLine(e.text)}`); continue; }
-    if (fn) for (const s of fn(e)) if (s) steps.push(s);
+    if (e.type === STEER_EVENT) { root.items.push(step(`✉ ${e.from || 'human'}: ${firstLine(e.text)}`)); continue; }
+    if (agent !== 'claude') { if (fn) for (const t of fn(e)) if (t) root.items.push(step(t)); continue; }
+    if (!e.parent_tool_use_id) {
+      const last = e.type === 'assistant' ? e.message?.content?.at(-1)?.type : null;
+      if (e.type === 'system' && e.subtype === 'thinking_tokens') root.now = `thinking · ${e.estimated_tokens >= 1000 ? `${(e.estimated_tokens / 1000).toFixed(1)}k` : e.estimated_tokens || 0} tokens so far`;
+      else if (e.type === 'system' && e.subtype === 'init') root.now = 'reading its task';
+      else if (last === 'tool_use') root.now = 'waiting for that to finish';
+      else if (last || e.type === 'user') root.now = 'writing the next step; a large file shows only once it is whole';
+      else if (e.type === 'result') root.now = '';
+    }
+    if (e.type === 'assistant') {
+      const box = into(e.parent_tool_use_id);
+      for (const c of e.message?.content || []) {
+        if (c.type === 'tool_use' && SUB_TOOL.test(c.name)) box.items.push(newSub(c.id, c.input));
+        else if (c.type === 'tool_use') box.items.push(step(toolStep(c.name, c.input)));
+        else if (c.type === 'text') { const t = say(c.text); if (t) box.items.push(step(t)); }
+      }
+    } else if (e.type === 'system' && e.tool_use_id && subs.has(e.tool_use_id)) {
+      const sub = subs.get(e.tool_use_id);
+      if (e.subtype === 'task_started' && e.description) { sub.title = firstLine(e.description); sub.type ||= e.subagent_type || null; }
+      if (e.subtype === 'task_progress') { sub.tools = e.usage?.tool_uses ?? sub.tools; sub.tokens = e.usage?.total_tokens ?? sub.tokens; sub.ms = e.usage?.duration_ms ?? sub.ms; sub.now = firstLine(e.description); }
+      if (e.subtype === 'task_notification') { sub.status = /fail|error|kill|stop|cancel/i.test(e.status || '') ? 'failed' : 'done'; sub.summary = plainLine(e.summary) || sub.summary; sub.report = cleanReport(e.summary) || sub.report; sub.now = ''; }
+    } else if (e.type === 'user' && !e.parent_tool_use_id) {
+      for (const c of e.message?.content || []) {
+        const sub = c.type === 'tool_result' && subs.get(c.tool_use_id);
+        if (!sub) continue;
+        if (sub.status === 'running') sub.status = c.is_error ? 'failed' : 'done';
+        sub.summary ||= plainLine(resultText(c.content));
+        sub.report ||= cleanReport(resultText(c.content));
+        sub.now = '';
+      }
+    }
   }
-  return steps;
+  return root;
+}
+
+/** A tree as plain lines (sub-agents indented under their header), for the places that show text. */
+export function flattenActivity(items) {
+  const out = [];
+  for (const it of items) {
+    if (it.kind === 'step') { out.push(it.text); continue; }
+    out.push(`sub-agent: ${it.title}`);
+    out.push(...flattenActivity(it.items).map((l) => `  │ ${l}`));
+    if (it.status !== 'running') out.push(`  └ ${it.status === 'failed' ? '✗ failed' : '✓ done'}${it.summary ? `: ${it.summary}` : ''}`);
+  }
+  return out;
+}
+
+/** What an agent is busy with right now (see activityTree), or ''. */
+export const nowDoing = (agent, text) => activityTree(agent, text).now;
+
+/** Readable steps from a chunk of a CLI's raw output (JSONL). Unknown agents and plain text give []. */
+export function activityOf(agent, text) {
+  return flattenActivity(activityTree(agent, text).items);
+}
+
+/**
+ * A run that stopped at a refused command instead of doing its job: it answered after a turn or
+ * two, and something it tried was refused. → the refused things in words, else null.
+ */
+export function stoppedAtRefusal(r) {
+  if (!r?.ok || !r.denials?.length) return null;
+  if (!(r.turns <= 3 || /\b(approv|permission|not allowed|refused|denied)/i.test(r.output || ''))) return null;
+  return [...new Set(r.denials.map((d) => (d.tool === 'Bash' ? String(d.input?.command || '').split('\n')[0].slice(0, 80) : d.tool)))].join(', ');
 }
 
 export const STEER_EVENT = 'headagent.steer';
@@ -163,6 +268,20 @@ export function sessionOf(agent, e, runner) {
 }
 
 const modelFlag = (flag, model) => (model ? [flag, model] : []);
+
+/**
+ * How hard a model thinks, per CLI that lets you choose: Claude Code takes --effort, Codex its
+ * model_reasoning_effort setting. Other CLIs run on their own setting. The first entry is "the
+ * CLI's default" (no flag).
+ */
+export const EFFORTS = {
+  claude: [null, 'low', 'medium', 'high', 'xhigh', 'max'],
+  codex: [null, 'low', 'medium', 'high', 'xhigh'],
+};
+const effortFlag = (agent, effort) => {
+  if (!effort || !EFFORTS[agent]?.includes(effort)) return [];
+  return agent === 'codex' ? ['-c', `model_reasoning_effort=${effort}`] : ['--effort', effort];
+};
 
 /** Cost and token counts from a CLI's JSON result, when it reports them (Claude Code, Gemini CLI). */
 export function usageOf(j) {
@@ -211,10 +330,10 @@ export const RUNNERS = {
     // Resume (steering): `claude -p <prompt> --resume <session-id>` continues that conversation.
     resumable: true,
     sessionFrom: SESSION.claude,
-    args: (prompt, mode, ctx = {}) => ['-p', prompt, ...(ctx.resume ? ['--resume', ctx.resume] : []), '--output-format', 'stream-json', '--verbose', ...modelFlag('--model', ctx.model), ...{
+    args: (prompt, mode, ctx = {}) => ['-p', prompt, ...(ctx.resume ? ['--resume', ctx.resume] : []), '--output-format', 'stream-json', '--verbose', ...modelFlag('--model', ctx.model), ...effortFlag('claude', ctx.effort), ...{
       read: ['--permission-mode', 'default', '--disallowedTools', 'Edit,Write,MultiEdit,NotebookEdit', '--allowedTools', CLAUDE_GIT_READ(ctx.cwd)],
-      check: ['--permission-mode', 'default', '--disallowedTools', 'Edit,Write,MultiEdit,NotebookEdit', '--allowedTools', CLAUDE_VERIFY_TOOLS(ctx.cwd)],
-      write: ['--permission-mode', 'acceptEdits', '--allowedTools', CLAUDE_VERIFY_TOOLS(ctx.cwd)],
+      check: ['--permission-mode', 'default', '--disallowedTools', 'Edit,Write,MultiEdit,NotebookEdit', '--allowedTools', CLAUDE_VERIFY_TOOLS(ctx.cwd, ctx.verify)],
+      write: ['--permission-mode', 'acceptEdits', '--allowedTools', CLAUDE_VERIFY_TOOLS(ctx.cwd, ctx.verify)],
       yolo: ['--permission-mode', 'bypassPermissions'],
     }[mode]],
     parse(stdout) {
@@ -223,7 +342,7 @@ export const RUNNERS = {
       if (j.type && j.type !== 'result') return claudePartial(stdout); // stopped before its result line (steered or killed)
       // Out of turns: not a failure but an unfinished job; runSteerable continues the session.
       if (j.subtype === 'error_max_turns') return { output: pick(j, 'result', 'text') || '', incomplete: true, session: j.session_id, usage: usageOf(j) };
-      return { output: pick(j, 'result', 'text') ?? stdout.trim(), isError: Boolean(j.is_error), session: j.session_id, usage: usageOf(j) };
+      return { output: pick(j, 'result', 'text') ?? stdout.trim(), isError: Boolean(j.is_error), session: j.session_id, usage: usageOf(j), turns: j.num_turns, denials: (j.permission_denials || []).map((d) => ({ tool: d.tool_name, input: d.tool_input })) };
     },
   },
   codex: {
@@ -240,7 +359,7 @@ export const RUNNERS = {
         : ['--sandbox', mode === 'write' ? 'workspace-write' : 'read-only']; // check: commands run, the filesystem stays read-only
       // --image=<file> (with =, so the image list cannot swallow the prompt): screenshots for the screen agent's model.
       const images = (ctx.images || []).map((f) => `--image=${f}`);
-      return ['exec', '--skip-git-repo-check', '--json', ...perms, ...modelFlag('--model', ctx.model), ...images, '--output-last-message', ctx.outFile, ...(ctx.resume ? ['resume', ctx.resume] : []), prompt];
+      return ['exec', '--skip-git-repo-check', '--json', ...perms, ...modelFlag('--model', ctx.model), ...effortFlag('codex', ctx.effort), ...images, '--output-last-message', ctx.outFile, ...(ctx.resume ? ['resume', ctx.resume] : []), prompt];
     },
     parse(stdout, ctx) {
       // --json: JSONL events (thread.started, item.completed, turn.completed with usage, error / turn.failed)
@@ -398,7 +517,7 @@ export const RUNNERS = {
     writeApprovesAll: true,
   },
   // headagent's own screen agent: it looks at the screen and uses the mouse and keyboard (see src/screen/).
-  // The member's model names the vision model: screen@anthropic/claude-opus-5-5, screen@ollama/qwen2.5vl, screen@claude.
+  // The member's model names the vision model: screen@anthropic/claude-opus-5-6, screen@ollama/qwen2.5vl, screen@claude.
   // read = look only; check / write = click and type; yolo = also what would otherwise wait for a human.
   // Real input only when the human turned it on (headagent screen live on); otherwise it reports a dry run.
   // optIn: never picked automatically for a team or a relay; name it as a member.
@@ -581,7 +700,45 @@ export function delegatePrompt({ task, agent, from, mode = 'read', role, context
  *   signal     an AbortSignal: stop the CLI (SIGTERM, then SIGKILL after 5s); the result has stopped: true
  * @returns {Promise<{agent, ok, output, exitCode, durationMs, stderr, session?, usage?, stopped?, error?}>}
  */
-export function runAgent(agent, prompt, { cwd = process.cwd(), mode = 'read', timeoutMs = 15 * 60_000, manifest = {}, from, onStart, model, name, busRoot, onOutput, onSession, resume, signal, asTool = false, images } = {}) {
+/** The permission prompt tool Claude Code calls in a team run (headagent's gate, see approvals.js). */
+export const GATE_TOOL = 'mcp__headagent_gate__approve';
+
+/**
+ * Flags that make Claude Code ask the human (through headagent's gate) instead of refusing what
+ * its permissions do not cover. approvals: { root, runId, node, task }.
+ */
+export function gateArgs(ctx, approvals) {
+  const file = join(ctx.tmp, 'gate.json');
+  writeFileSync(file, JSON.stringify({ mcpServers: { headagent_gate: { type: 'stdio', command: process.execPath, args: [HEADAGENT_BIN, 'mcp'], env: { HEADAGENT_GATE: '1', HEADAGENT_ROOT: approvals.root, HEADAGENT_RUN: approvals.runId, HEADAGENT_AGENT: approvals.node || '', HEADAGENT_TASK: approvals.task || '' } } } }));
+  return ['--mcp-config', file, '--permission-prompt-tool', GATE_TOOL];
+}
+
+/**
+ * A session-only Claude Code plugin holding the repo's skills (linked, not copied), so Claude Code's
+ * own Skill tool loads them as `repo:<name>` the way it loads .claude/skills. skills: [{ name, dir }].
+ */
+export function skillPluginArgs(ctx, skills) {
+  const dir = join(ctx.tmp, 'skills-plugin');
+  mkdirSync(join(dir, '.claude-plugin'), { recursive: true });
+  mkdirSync(join(dir, 'skills'), { recursive: true });
+  writeFileSync(join(dir, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: SKILL_PLUGIN, description: 'Skills checked in to this repository, loaded by headagent' }));
+  for (const s of skills) {
+    if (!/^[a-z0-9][a-z0-9._-]{0,63}$/.test(s.name)) continue;
+    const to = join(dir, 'skills', s.name);
+    try { symlinkSync(s.dir, to, 'dir'); } catch { try { cpSync(s.dir, to, { recursive: true }); } catch { /* skip this one */ } }
+  }
+  return ['--plugin-dir', dir];
+}
+
+/**
+ * How long an agent may take. A long build or test suite is work, not a hang: an agent is stopped
+ * when its CLI has said nothing for a while (idle), and only after hours in all (hard limit).
+ * A caller's own timeoutMs is the hard limit, and idle is never longer than it.
+ */
+export const HARD_TIMEOUT_MS = () => Number(process.env.HEADAGENT_TIMEOUT_MS || 3 * 3600_000);
+export const IDLE_TIMEOUT_MS = () => Number(process.env.HEADAGENT_IDLE_TIMEOUT_MS || 20 * 60_000);
+
+export function runAgent(agent, prompt, { cwd = process.cwd(), mode = 'read', timeoutMs = HARD_TIMEOUT_MS(), idleMs = IDLE_TIMEOUT_MS(), manifest = {}, from, onStart, model, name, busRoot, onOutput, onSession, resume, signal, asTool = false, images, effort, approvals = null, skills = null } = {}) {
   const started = Date.now();
   const depth = currentDepth();
   const fail = (error) => Promise.resolve({ agent, ok: false, output: '', exitCode: null, durationMs: 0, stderr: '', error });
@@ -594,8 +751,12 @@ export function runAgent(agent, prompt, { cwd = process.cwd(), mode = 'read', ti
 
   if (runner.modes && !runner.modes.includes(mode)) return fail(`${runner.label} runs only in ${runner.modes.join(' or ')} mode here, not ${mode}: give it a writing task, or another agent the ${mode} work.`);
   if (resume && !runner.resumable) return fail(`${runner.label} cannot resume a session.`);
-  const ctx = { tmp: mkdtempSync(join(tmpdir(), 'headagent-run-')), model, resume, cwd, images };
-  const args = runner.args(prompt, mode, ctx);
+  const ctx = { tmp: mkdtempSync(join(tmpdir(), 'headagent-run-')), model, effort, resume, cwd, images, verify: verifyCmds(manifest) };
+  // Asking the human works with Claude Code's own flags only (not a repo's custom command for it).
+  const gated = Boolean(approvals?.runId) && agent === 'claude' && mode !== 'yolo' && !manifest.agents?.claude?.command;
+  // Claude Code loads the repo's skills through its Skill tool (only with its own flags, like the gate).
+  const withSkills = agent === 'claude' && skills?.length > 0 && !manifest.agents?.claude?.command;
+  const args = [...runner.args(prompt, mode, ctx), ...(gated ? gateArgs(ctx, { root: busRoot || cwd, ...approvals }) : []), ...(withSkills ? skillPluginArgs(ctx, skills) : [])];
   const bin = runner.binFor?.(ctx) || runner.bin;
   const env = {
     ...process.env,
@@ -606,6 +767,8 @@ export function runAgent(agent, prompt, { cwd = process.cwd(), mode = 'read', ti
     HEADAGENT_ROOT: busRoot || cwd, // a worktree member still talks to the main repo's bus
     ...(from ? { HEADAGENT_PARENT: from } : {}),
     ...(runner.env?.(mode, ctx) || {}),
+    // A question to the human may wait a while: Claude Code must not give up on the gate's answer.
+    ...(gated ? { MCP_TOOL_TIMEOUT: String(Math.max(timeoutMs, 30 * 60_000)) } : {}),
   };
 
   return new Promise((resolve) => {
@@ -633,7 +796,21 @@ export function runAgent(agent, prompt, { cwd = process.cwd(), mode = 'read', ti
       child.kill('SIGTERM');
       setTimeout(() => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); }, 5000).unref();
     };
-    const timer = setTimeout(() => { timedOut = true; kill(); }, timeoutMs);
+    // The watchdog: stopped when silent for idleMs, or after timeoutMs in all. While the agent waits
+    // for the human's answer to a question, neither runs out.
+    const idle = Math.min(idleMs, timeoutMs);
+    let lastOutput = Date.now();
+    let paused = 0; // time spent waiting for the human
+    let tickAt = Date.now();
+    const timer = setInterval(() => {
+      const now = Date.now();
+      let waiting = false;
+      try { waiting = Boolean(approvals?.waiting?.()); } catch { /* best-effort */ }
+      if (waiting) { paused += now - tickAt; lastOutput = now; }
+      tickAt = now;
+      if (waiting || stopped || timedOut) return;
+      if (now - started - paused >= timeoutMs) { timedOut = 'hard'; kill(); } else if (now - lastOutput >= idle) { timedOut = 'idle'; kill(); }
+    }, Math.max(20, Math.min(15_000, Math.floor(idle / 10))));
     const onAbort = () => { if (!stopped) { stopped = true; kill(); } };
     if (signal?.aborted) onAbort(); else signal?.addEventListener('abort', onAbort, { once: true });
     const watchSession = (chunk) => {
@@ -650,12 +827,13 @@ export function runAgent(agent, prompt, { cwd = process.cwd(), mode = 'read', ti
     };
     child.stdout.on('data', (d) => {
       const s = String(d);
+      lastOutput = Date.now();
       stdout += s;
       watchSession(s);
       try { onOutput?.(s); } catch { /* a viewer must not stop the agent */ }
     });
-    child.stderr.on('data', (d) => { stderr += d; if (stderr.length > 200_000) stderr = stderr.slice(-100_000); });
-    const done = () => { clearTimeout(timer); signal?.removeEventListener('abort', onAbort); };
+    child.stderr.on('data', (d) => { lastOutput = Date.now(); stderr += d; if (stderr.length > 200_000) stderr = stderr.slice(-100_000); });
+    const done = () => { clearInterval(timer); signal?.removeEventListener('abort', onAbort); };
     child.on('error', (e) => {
       done();
       rmSync(ctx.tmp, { recursive: true, force: true });
@@ -675,8 +853,9 @@ export function runAgent(agent, prompt, { cwd = process.cwd(), mode = 'read', ti
         ...(ok && (parsed.incomplete || hitStepLimit(parsed.output)) ? { incomplete: true } : {}),
         agent, ok, output: parsed.output || '', exitCode: code, durationMs: Date.now() - started,
         stderr: stderr.trim().slice(-4000), session: parsed.session || session || undefined, usage: parsed.usage, model,
+        ...(parsed.denials?.length ? { denials: parsed.denials } : {}), ...(parsed.turns != null ? { turns: parsed.turns } : {}),
         raw: stopped ? stdout.slice(-200_000) : undefined, ...(stopped ? { stopped: true } : {}),
-        error: stopped ? 'Stopped' : timedOut ? `Timed out after ${Math.round(timeoutMs / 1000)}s` : ok ? undefined : (stderr.trim().split('\n').slice(-5).join('\n') || `exit code ${code}`),
+        error: stopped ? 'Stopped' : timedOut === 'idle' && idle < timeoutMs ? `Stopped: no output for ${Math.round(idle / 60_000) || 1} min (HEADAGENT_IDLE_TIMEOUT_MS)` : timedOut ? `Timed out after ${Math.round(timeoutMs / 1000)}s` : ok ? undefined : (stderr.trim().split('\n').slice(-5).join('\n') || `exit code ${code}`),
       });
     });
   });

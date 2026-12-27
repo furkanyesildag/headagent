@@ -39,9 +39,9 @@ test('axSupport: one backend per OS, what is missing and how to fix it', () => {
   assert.deepEqual([win.ok, win.backend], [true, 'windows-uia']);
 
   const env = { DISPLAY: ':0', PATH: '' };
-  const lin = axSupport({ platform: 'linux', env, has: () => true, exists: (p) => p.endsWith('/usr/lib/x86_64-linux-gnu/girepository-1.0/Atspi-2.0.typelib') });
+  const lin = axSupport({ platform: 'linux', env, has: () => true, exists: (p) => p.replace(/\\/g, '/').endsWith('/usr/lib/x86_64-linux-gnu/girepository-1.0/Atspi-2.0.typelib') });
   assert.deepEqual([lin.ok, lin.backend, lin.missing], [true, 'linux-atspi', []]);
-  const custom = axSupport({ platform: 'linux', env: { ...env, GI_TYPELIB_PATH: '/nix/gi' }, has: () => true, exists: (p) => p === '/nix/gi/Atspi-2.0.typelib' });
+  const custom = axSupport({ platform: 'linux', env: { ...env, GI_TYPELIB_PATH: '/nix/gi' }, has: () => true, exists: (p) => p.replace(/\\/g, '/') === '/nix/gi/Atspi-2.0.typelib' });
   assert.equal(custom.ok, true, 'GI_TYPELIB_PATH is searched too');
   const bare = axSupport({ platform: 'linux', env, has: () => false, exists: () => false });
   assert.equal(bare.ok, false);

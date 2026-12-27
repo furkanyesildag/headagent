@@ -18,7 +18,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: ${{ matrix.node }}
-      - run: node --test test/bundle.test.js test/mcp.test.js test/sessions.test.js test/orchestrate.test.js test/antigravity.test.js test/setup.test.js test/team.test.js test/opencode.test.js test/worktree.test.js test/brief.test.js test/dashboard.test.js test/ship.test.js test/intro.test.js test/onboard.test.js test/steer.test.js test/app.test.js test/flow.test.js test/followup.test.js
+      - run: npm test # the list of test files is in package.json
       - name: Dogfood — agent files match .headagent/
         if: matrix.os == 'ubuntu-latest'
         run: node bin/headagent.js check

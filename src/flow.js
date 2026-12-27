@@ -8,17 +8,18 @@ import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync } from 'node
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { applyLook, box, BRAND, columns, currentLook, cut, keyBar, LINES, mix, pad, PALETTE, theme, THEMES, VENDORS } from './theme.js';
-import { autoAuditor, chatLog, converse, isStale, logChat, normalizeTeam, orgChart, recoverRun, runPeople, runTeam, talkTo, turnTasks } from './team.js';
-import { postSteer, readState } from './bus.js';
+import { autoAuditor, chatLog, converse, isStale, logChat, normalizeTeam, orgChart, recoverRun, runPeople, runTeam, talkTo, teamDef, turnTasks } from './team.js';
+import { postSteer, readState, updateRun } from './bus.js';
+import { ACCESS, accessIds, answerApproval, normAccess, pendingAsks } from './approvals.js';
 import { disableSkill, enableSkill, librarySkills, personalSkills, projectSkills, setSkillFor, skillsFrom, skillTargets, skillText } from './skills.js';
 import { syncBundle } from './ops.js';
 import { runBrief } from './brief.js';
 import { defaultChain, delegate, manifestOf, relay } from './orchestrate.js';
-import { modelsByAgent } from './models.js';
+import { addCustomModel, modelsByAgent } from './models.js';
 import { isGitRepo } from './worktree.js';
 import { loadConfig, saveConfig } from './config.js';
 import { liveDashboard, snapshot } from './tui.js';
-import { activityOf, interactiveResume } from './runners.js';
+import { activityOf, EFFORTS, interactiveResume, nowDoing } from './runners.js';
 import { findRun, hasRemote, isConversationFile, shipCount, shipRun, teamChanges } from './ship.js';
 import { menuScreen, renderMarkdown, textScreen, wrap } from './app.js';
 
@@ -29,27 +30,55 @@ const money = (n) => (n ? `$${n < 10 ? n.toFixed(2) : n.toFixed(1)}` : '');
 
 // ---------------------------------------------------------------- a one-line text field
 
-/** Edit a text field { value, cursor } with one key (or a pasted chunk). → { f, submit?, cancel? } */
-export function editText(f, key) {
+/**
+ * Edit a text field { value, cursor } with one key (or a pasted chunk). → { f, submit?, cancel? }
+ * With width (the wrap width fieldLines uses), ↑↓ move a line up or down in the wrapped text.
+ * Ctrl+Z undoes and Ctrl+Y redoes; a word typed in one go undoes in one step.
+ */
+export function editText(f, key, { width = 0 } = {}) {
   const chars = [...f.value];
   let cursor = Math.min(f.cursor ?? chars.length, chars.length);
+  const undo = f.undo || []; const redo = f.redo || [];
+  const keep = (extra = {}) => ({ f: { value: chars.join(''), cursor, undo, redo, ...extra } });
   if (key === '\r' || key === '\n') return { f, submit: true };
   if (key === '\u001b') return { f, cancel: true };
-  if (key === '\u007f' || key === '\b') { if (cursor > 0) { chars.splice(cursor - 1, 1); cursor--; } }
-  else if (key === '\u001b[3~') chars.splice(cursor, 1);
-  else if (key === '\u001b[D') cursor = Math.max(0, cursor - 1);
-  else if (key === '\u001b[C') cursor = Math.min(chars.length, cursor + 1);
-  else if (key === '\u001b[H' || key === '\u0001') cursor = 0;
-  else if (key === '\u001b[F' || key === '\u0005') cursor = chars.length;
+  if (key === '\u001a' || key === '\u0019') {
+    const from = key === '\u001a' ? undo : redo; const to = key === '\u001a' ? redo : undo;
+    if (!from.length) return { f };
+    const snap = from.pop();
+    to.push({ value: f.value, cursor });
+    return { f: { value: snap.value, cursor: snap.cursor, undo, redo, last: null } };
+  }
+  if (width > 0 && (key === '\u001b[A' || key === '\u001b[B')) {
+    const to = cursor + (key === '\u001b[A' ? -width : width);
+    if (to >= 0 && to <= chars.length) cursor = to;
+    else cursor = key === '\u001b[A' ? 0 : chars.length;
+    return keep({ last: f.last });
+  }
+  const before = { value: f.value, cursor };
+  let op = 'edit';
+  if (key === '\u007f' || key === '\b') { if (cursor > 0) { chars.splice(cursor - 1, 1); cursor--; op = 'del'; } }
+  else if (key === '\u001b[3~') { chars.splice(cursor, 1); op = 'del'; }
+  else if (key === '\u001b[D') { cursor = Math.max(0, cursor - 1); op = 'move'; }
+  else if (key === '\u001b[C') { cursor = Math.min(chars.length, cursor + 1); op = 'move'; }
+  else if (key === '\u001b[H' || key === '\u0001') { cursor = 0; op = 'move'; }
+  else if (key === '\u001b[F' || key === '\u0005') { cursor = chars.length; op = 'move'; }
   else if (key === '\u0015') { chars.splice(0, cursor); cursor = 0; }
   else if (key === '\u0017') { let i = cursor; while (i > 0 && chars[i - 1] === ' ') i--; while (i > 0 && chars[i - 1] !== ' ') i--; chars.splice(i, cursor - i); cursor = i; }
-  else if (key.startsWith('\u001b')) { /* other escape sequences: ignore */ }
+  else if (key.startsWith('\u001b')) { return { f }; /* other escape sequences: ignore */ }
   else {
     // Typed text or a paste: newlines become spaces, other control characters are dropped.
     const ins = [...key.replace(/\r\n|\r|\n/g, ' ').replace(/[\x00-\x1f\x7f]/g, '')];
+    if (!ins.length) return { f };
     chars.splice(cursor, 0, ...ins); cursor += ins.length;
+    op = ins.length === 1 && ins[0] !== ' ' ? 'type' : 'edit';
   }
-  return { f: { value: chars.join(''), cursor } };
+  if (op === 'move') return keep({ last: null });
+  if (chars.join('') === f.value) return keep({ last: f.last });
+  // One undo step per word typed, per run of deletes, and per anything else.
+  if (!((op === 'type' || op === 'del') && f.last === op)) { undo.push(before); if (undo.length > 200) undo.shift(); }
+  redo.length = 0;
+  return keep({ last: op });
 }
 
 /** The field wrapped to width w, with a block cursor when focused. */
@@ -78,6 +107,19 @@ export function fieldLines(T, f, w, { placeholder = '', focused = true, maxLines
 
 const modelChoices = (models, id) => [...(models?.[id] || []).map((m) => m.id), null];
 const modelLabel = (m) => m || 'default model';
+/** " · high" after a model when a thinking level is set. */
+const effortTag = (T, e) => (e ? T.yellow(` · ${e}`) : '');
+/** The next thinking level for an agent's CLI, or an error when it has no setting for it. */
+function nextEffort(agentId, cur, label) {
+  const list = EFFORTS[agentId];
+  if (!list) return { error: `${label} has no thinking setting headagent can pass: it thinks at its own default.` };
+  return { effort: cycle(list, cur ?? null, 1) };
+}
+/** A model you type, for an agent: kept for next time and put first in its list. */
+function typedModel(st, agentId, id) {
+  addCustomModel(agentId, id);
+  st.models = { ...(st.models || {}), [agentId]: [{ id, label: 'yours' }, ...((st.models || {})[agentId] || []).filter((m) => m.id !== id)] };
+}
 const cycle = (list, cur, dir) => { const i = Math.max(0, list.indexOf(cur)); return list[(i + dir + list.length) % list.length]; };
 /** A muted paragraph wrapped to w. */
 const para = (T, text, w) => renderMarkdown(T, text, w).map((l) => T.muted(l));
@@ -119,13 +161,16 @@ export function newRunScreen(app) {
   const agents = [...all.filter(preferred), ...all.filter((a) => !preferred(a))];
   const saved = agents.filter(preferred);
   const leadId = cfg.lead?.agent && agents.some((a) => a.id === cfg.lead.agent) ? cfg.lead.agent : (agents.find((a) => a.id === 'claude') || agents[0])?.id;
+  // Read once: the org chart is drawn on every paint, and the bundle is several files.
+  const manifest = manifestOf(app.cwd);
   const st = {
-    step: 0, row: 0, goal: { value: '', cursor: 0 }, models: null, roleEdit: null, modelPick: null,
-    lead: { agent: leadId, model: cfg.lead?.model ?? null },
+    step: 0, row: 0, goal: { value: '', cursor: 0 }, models: null, roleEdit: null, modelPick: null, typeModel: null,
+    lead: { agent: leadId, model: cfg.lead?.model ?? null, effort: cfg.lead?.effort || null },
     // A member's models: the first is its default; with more than one, the lead picks per task.
-    members: Object.fromEntries(agents.map((a) => [a.id, { on: a.id !== leadId && saved.includes(a), model: undefined, models: Array.isArray(cfg.models?.[a.id]) ? [...cfg.models[a.id]] : [], role: '' }])),
-    audit: { kind: 'auto', agent: null, model: null },
-    worktrees: true, grill: true, approve: false, after: 'ask',
+    // parallel: how many of its tasks it may work on at once.
+    members: Object.fromEntries(agents.map((a) => [a.id, { on: a.id !== leadId && saved.includes(a), model: undefined, models: Array.isArray(cfg.models?.[a.id]) ? [...cfg.models[a.id]] : [], role: '', effort: cfg.efforts?.[a.id] || null, parallel: Number(cfg.parallel?.[a.id]) || 1 }])),
+    audit: { kind: 'auto', agent: null, model: null, effort: null },
+    worktrees: true, grill: true, approve: false, after: 'ask', access: normAccess(cfg.access),
     git: isGitRepo(app.cwd), error: '',
   };
   // Nobody else saved? Then the lead's own CLI builds too (on its default model), until you pick others.
@@ -146,22 +191,22 @@ export function newRunScreen(app) {
     const members = agents.filter((a) => st.members[a.id].on).map((a) => {
       const m = st.members[a.id];
       const role = m.role.trim();
-      return { agent: a.id, model: m.models[0] || undefined, models: m.models.length > 1 ? m.models : undefined, role: role || undefined, name: role && !/\s/.test(role) ? role : undefined };
+      return { agent: a.id, model: m.models[0] || undefined, models: m.models.length > 1 ? m.models : undefined, effort: m.effort || undefined, parallel: m.parallel > 1 ? m.parallel : undefined, role: role || undefined, name: role && !/\s/.test(role) ? role : undefined };
     });
     if (!members.length) return null;
-    const def = { lead: { agent: st.lead.agent, model: st.lead.model || undefined }, members };
+    const def = { lead: { agent: st.lead.agent, model: st.lead.model || undefined, effort: st.lead.effort || undefined }, members };
     let team = normalizeTeam(def);
-    if (st.audit.kind === 'auto') team = normalizeTeam({ ...def, auditor: autoAuditor(manifestOf(app.cwd), team) });
-    else if (st.audit.kind === 'agent') team = normalizeTeam({ ...def, auditor: { agent: st.audit.agent, model: st.audit.model || undefined } });
+    if (st.audit.kind === 'auto') team = normalizeTeam({ ...def, auditor: autoAuditor(manifest, team) });
+    else if (st.audit.kind === 'agent') team = normalizeTeam({ ...def, auditor: { agent: st.audit.agent, model: st.audit.model || undefined, effort: st.audit.effort || undefined } });
     return team;
   };
   const summary = (i) => {
     const T = app.T;
     if (i === 0) return st.goal.value ? cut(st.goal.value, 30) : '';
-    if (i === 1) return `${vend(T, st.lead.agent, agents.find((a) => a.id === st.lead.agent)?.label || '')}${st.lead.model ? T.muted(` · ${st.lead.model}`) : ''}`;
+    if (i === 1) return `${vend(T, st.lead.agent, agents.find((a) => a.id === st.lead.agent)?.label || '')}${st.lead.model ? T.muted(` · ${st.lead.model}`) : ''}${effortTag(T, st.lead.effort)}`;
     if (i === 2) { const on = agents.filter((a) => st.members[a.id].on); return on.length ? on.map((a) => `${vend(T, a.id, a.label.split(' ')[0])}${st.members[a.id].models.length > 1 ? T.muted(` (${st.members[a.id].models.length} models)`) : ''}`).join(T.faint(', ')) : T.red('nobody yet'); }
     if (i === 3) return st.audit.kind === 'none' ? T.muted('none') : st.audit.kind === 'auto' ? T.muted('another vendor') : vend(T, st.audit.agent, agents.find((a) => a.id === st.audit.agent)?.label || '');
-    if (i === 4) return T.muted([st.worktrees && st.git && writers() > 1 ? 'worktrees' : '', st.grill ? 'questions first' : '', st.approve ? 'I approve the plan' : '', AFTER.find(([k]) => k === st.after)[1]].filter(Boolean).join(' · '));
+    if (i === 4) return T.muted([st.access === 'full' ? 'full access' : st.access === 'safe' ? 'safe' : 'asks me', st.worktrees && st.git && writers() > 1 ? 'worktrees' : '', st.grill ? 'questions first' : '', st.approve ? 'I approve the plan' : '', AFTER.find(([k]) => k === st.after)[1]].filter(Boolean).join(' · '));
     return '';
   };
   const stepOk = (i) => (i === 0 ? Boolean(st.goal.value.trim()) : i === 2 ? writers() > 0 : true);
@@ -175,26 +220,47 @@ export function newRunScreen(app) {
   // The models a member can pick from: the ones its CLI lists, plus any saved earlier that it no longer lists.
   const pickList = (id) => [...new Set([...(st.models?.[id] || []).map((m) => m.id), ...st.members[id].models])];
   const optRows = () => [
-    ...(st.git && writers() > 1 ? ['worktrees'] : []), 'grill', 'approve', 'after', 'skills',
+    'access', ...(st.git && writers() > 1 ? ['worktrees'] : []), 'grill', 'approve', 'after', 'skills',
   ];
 
   const screen = {
     title: 'New team run',
     live: true,
-    get typing() { return st.step === 0 || Boolean(st.roleEdit); },
+    get typing() { return st.step === 0 || Boolean(st.roleEdit) || Boolean(st.typeModel); },
     keys: () => {
-      if (st.step === 0) return [['enter', 'next'], ['tab', 'next step'], ['esc', 'back']];
+      if (st.step === 0) return [['enter', 'next'], ['↑↓', 'lines'], ['ctrl+z', 'undo'], ['esc', 'back']];
       if (st.roleEdit) return [['enter', 'save role'], ['esc', 'cancel']];
-      if (st.modelPick) return [['↑↓', 'move'], ['space', 'add / remove'], ['d', 'make default'], ['enter', 'done'], ['esc', 'done']];
+      if (st.typeModel) return [['enter', 'use this model'], ['esc', 'cancel']];
+      if (st.modelPick) return [['↑↓', 'move'], ['space', 'add / remove'], ['d', 'make default'], ['+', 'type a model'], ['enter', 'done']];
       const base = [['↑↓', 'move'], ['tab', 'next step'], ['1–6', 'jump'], ['esc', 'back']];
-      if (st.step === 1) return [['↑↓', 'agent'], ['←→', 'model'], ['enter', 'next'], ...base.slice(1)];
-      if (st.step === 2) return [['space', 'on/off'], ['←→', 'model'], ['m', 'several models'], ['e', 'role'], ['enter', 'next'], ['esc', 'back']];
-      if (st.step === 3) return [['↑↓', 'choose'], ['←→', 'model'], ['enter', 'next'], ['esc', 'back']];
+      if (st.step === 1) return [['↑↓', 'agent'], ['←→', 'model'], ['t', 'thinking'], ['+', 'type a model'], ['enter', 'next'], ['esc', 'back']];
+      if (st.step === 2) return [['space', 'on/off'], ['←→', 'model'], ['t', 'thinking'], ['m', 'several models'], ['+', 'type a model'], ['p', 'tasks at once'], ['e', 'role'], ['enter', 'next']];
+      if (st.step === 3) return [['↑↓', 'choose'], ['←→', 'model'], ['t', 'thinking'], ['+', 'type a model'], ['enter', 'next'], ['esc', 'back']];
       if (st.step === 4) return [['space', 'toggle'], ['←→', 'change'], ['enter', 'next'], ['esc', 'back']];
       return [['enter', 'start'], ['s', 'save as my default team'], ['esc', 'back']];
     },
     onKey(key, a) {
       st.error = '';
+      if (st.typeModel) {
+        const r = editText(st.typeModel.f, key);
+        if (r.cancel) st.typeModel = null;
+        else if (r.submit) {
+          const id = r.f.value.trim(); const { target, agent } = st.typeModel;
+          st.typeModel = null;
+          if (id) {
+            typedModel(st, agent, id);
+            if (target === 'lead') st.lead.model = id;
+            else if (target === 'audit') st.audit.model = id;
+            else {
+              const mem = st.members[agent];
+              mem.models = st.modelPick ? [...mem.models.filter((x) => x !== id), id] : [id];
+              mem.model = mem.models[0]; mem.on = true;
+              if (st.modelPick) st.modelPick.row = Math.max(0, pickList(agent).indexOf(id));
+            }
+          }
+        } else st.typeModel.f = r.f;
+        return true;
+      }
       if (st.roleEdit) {
         const r = editText(st.roleEdit.f, key);
         if (r.submit) { st.members[st.roleEdit.id].role = r.f.value; st.roleEdit = null; }
@@ -215,13 +281,14 @@ export function newRunScreen(app) {
         } else if (key === 'd' && list[p.row]) {
           const id = list[p.row];
           mem.models = [id, ...mem.models.filter((x) => x !== id)]; mem.model = id; mem.on = true;
-        } else if (key === '\r' || key === '\u001b' || key === 'm') st.modelPick = null;
+        } else if (key === '+') st.typeModel = { target: 'member', agent: p.id, f: { value: '', cursor: 0 } };
+        else if (key === '\r' || key === '\u001b' || key === 'm') st.modelPick = null;
         return true;
       }
       if (st.step === 0) {
         if (key === '\t' || key === '\r') { go(1); return true; }
         if (key === '\u001b') return false; // back to Home
-        st.goal = editText(st.goal, key).f;
+        st.goal = editText(st.goal, key, { width: st.goalWidth }).f;
         return true;
       }
       if (key === '\t') { go(st.step + 1); return true; }
@@ -230,8 +297,17 @@ export function newRunScreen(app) {
       if (/^[1-6]$/.test(key)) { go(Number(key) - 1); return true; }
       const up = key === '\u001b[A' || key === 'k'; const down = key === '\u001b[B' || key === 'j';
       const lr = key === '\u001b[D' ? -1 : key === '\u001b[C' ? 1 : 0;
+      const label = (id) => agents.find((x) => x.id === id)?.label || id;
+      const effortOf = (target, id, cur, set) => { const n = nextEffort(id, cur, label(id)); if (n.error) st.error = n.error; else set(n.effort); };
+      if (key === '+' && [1, 2, 3].includes(st.step)) {
+        const agent = st.step === 1 ? st.lead.agent : st.step === 2 ? agents[st.row]?.id : st.audit.kind === 'agent' ? st.audit.agent : null;
+        if (!agent) { st.error = 'Pick an auditor first: then + types its model.'; return true; }
+        st.typeModel = { target: st.step === 1 ? 'lead' : st.step === 2 ? 'member' : 'audit', agent, f: { value: '', cursor: 0 } };
+        return true;
+      }
       if (st.step === 1) {
-        if (up || down) { st.row = (st.row + (down ? 1 : -1) + agents.length) % agents.length; st.lead = { agent: agents[st.row].id, model: modelChoices(st.models, agents[st.row].id)[0] }; }
+        if (up || down) { st.row = (st.row + (down ? 1 : -1) + agents.length) % agents.length; st.lead = { agent: agents[st.row].id, model: modelChoices(st.models, agents[st.row].id)[0], effort: null }; }
+        else if (key === 't') effortOf('lead', st.lead.agent, st.lead.effort, (e) => { st.lead.effort = e; });
         else if (lr) st.lead.model = cycle(modelChoices(st.models, st.lead.agent), st.lead.model, lr);
         else if (key === '\r') go(2);
         return true;
@@ -246,6 +322,8 @@ export function newRunScreen(app) {
           else { st.modelPick = { id, row: Math.max(0, pickList(id).indexOf(st.members[id].models[0])) }; st.members[id].on = true; }
         }
         else if (key === 'e') st.roleEdit = { id, f: { value: st.members[id].role, cursor: [...st.members[id].role].length } };
+        else if (key === 't') effortOf('member', id, st.members[id].effort, (e) => { st.members[id].effort = e; st.members[id].on = true; });
+        else if (key === 'p') { const m = st.members[id]; m.parallel = m.parallel >= 4 ? 1 : m.parallel + 1; m.on = true; }
         else if (key === 'a') { const allOn = agents.every((x) => st.members[x.id].on); for (const x of agents) st.members[x.id].on = !allOn; }
         else if (key === '\r') go(3);
         return true;
@@ -256,6 +334,7 @@ export function newRunScreen(app) {
           st.row = (st.row + (down ? 1 : -1) + n) % n;
           st.audit = st.row === 0 ? { kind: 'none' } : st.row === 1 ? { kind: 'auto' } : { kind: 'agent', agent: agents[st.row - 2].id, model: modelChoices(st.models, agents[st.row - 2].id)[0] };
         } else if (lr && st.audit.kind === 'agent') st.audit.model = cycle(modelChoices(st.models, st.audit.agent), st.audit.model, lr);
+        else if (key === 't') { if (st.audit.kind === 'agent') effortOf('audit', st.audit.agent, st.audit.effort, (e) => { st.audit.effort = e; }); else st.error = 'Pick an auditor below first: then t sets how hard it thinks.'; }
         else if (key === '\r') go(4);
         return true;
       }
@@ -268,6 +347,7 @@ export function newRunScreen(app) {
           if (r === 'grill') st.grill = !st.grill;
           if (r === 'approve') st.approve = !st.approve;
           if (r === 'after') st.after = cycle(AFTER.map(([k]) => k), st.after, lr || 1);
+          if (r === 'access') st.access = cycle(accessIds, st.access, lr || 1);
           if (r === 'skills' && key === ' ') a.push(skillsScreen(a));
         } else if (key === '\r' && rows[st.row] === 'skills') a.push(skillsScreen(a));
         else if (key === '\r') go(5);
@@ -276,14 +356,20 @@ export function newRunScreen(app) {
       if (st.step === 5) {
         if (key === 's') {
           const on = agents.filter((x) => st.members[x.id].on);
-          saveConfig({ agents: [...new Set([st.lead.agent, ...on.map((x) => x.id)])], lead: { agent: st.lead.agent, model: st.lead.model }, models: Object.fromEntries(on.filter((x) => st.members[x.id].models.length).map((x) => [x.id, st.members[x.id].models])) });
+          saveConfig({
+            agents: [...new Set([st.lead.agent, ...on.map((x) => x.id)])], lead: { agent: st.lead.agent, model: st.lead.model, effort: st.lead.effort || undefined },
+            models: Object.fromEntries(on.filter((x) => st.members[x.id].models.length).map((x) => [x.id, st.members[x.id].models])),
+            efforts: Object.fromEntries(on.filter((x) => st.members[x.id].effort).map((x) => [x.id, st.members[x.id].effort])),
+            parallel: Object.fromEntries(on.filter((x) => st.members[x.id].parallel > 1).map((x) => [x.id, st.members[x.id].parallel])),
+            access: st.access,
+          });
           a.say(a.T.green('✓ saved as your default team (~/.config/headagent/config.json)'));
           return true;
         }
         if (key === '\r') {
           const team = buildTeam();
           if (!team) { st.error = 'Pick at least one member.'; return true; }
-          const params = { goal: st.goal.value.trim(), team, worktrees: st.worktrees && st.git && writers() > 1, approvePlan: st.approve, after: st.after };
+          const params = { goal: st.goal.value.trim(), team, worktrees: st.worktrees && st.git && writers() > 1, approvePlan: st.approve, after: st.after, access: st.access };
           if (st.grill) a.push(interviewScreen(a, params));
           else startRun(a, params);
           return true;
@@ -305,11 +391,18 @@ export function newRunScreen(app) {
       ];
       let team = null;
       try { team = buildTeam(); } catch { /* incomplete */ }
-      if (team && W >= 96) left.push('', T.bold('Your team'), ...orgChart(compactModels(team), manifestOf(a.cwd), T).split('\n').map((l) => cut(l, 36)));
+      if (team && W >= 96) left.push('', T.bold('Your team'), ...orgChart(compactModels(team), manifest, T).split('\n').map((l) => cut(l, 36)));
       const { lines, row, title, note } = editor(a, W >= 96 ? W - Math.min(40, Math.max(32, Math.floor(W * 0.32))) - 5 : W - 4);
       return frame(a, W, H, { leftTitle: 'New team run', left, title, right: note || T.muted(`step ${st.step + 1} of 6`), lines: [...lines, ...(st.error ? ['', T.red(st.error)] : [])], selectRow: row });
     },
   };
+
+  /** The box where you type a model that is not in the list. */
+  function typeModelLines(T, w) {
+    if (!st.typeModel) return [];
+    const label = agents.find((x) => x.id === st.typeModel.agent)?.label || st.typeModel.agent;
+    return ['', ...box(T, { width: Math.max(20, w - 2), active: true, title: T.muted(`a model for ${label} (its CLI must know the name)`), lines: fieldLines(T, st.typeModel.f, Math.max(10, w - 6), { placeholder: st.typeModel.agent === 'claude' ? 'e.g. opus, or claude-opus-5-6' : 'the model name, as its CLI takes it', maxLines: 1 }) })];
+  }
 
   function editor(a, w) {
     const T = a.T;
@@ -321,7 +414,7 @@ export function newRunScreen(app) {
         lines: [
           ...para(T, 'One goal, in your own words. The lead turns it into tasks, and asks you about anything unclear before it starts.', w),
           '',
-          ...box(T, { width: w, active: true, lines: fieldLines(T, st.goal, w - 4, { placeholder: 'e.g. Add rate limiting to the public API, with tests and docs' }) }),
+          ...box(T, { width: w, active: true, lines: fieldLines(T, st.goal, (st.goalWidth = w - 4), { placeholder: 'e.g. Add rate limiting to the public API, with tests and docs' }) }),
           '',
           T.faint('for example'),
           ...examples.map((e) => `  ${T.faint('·')} ${T.muted(e)}`),
@@ -333,10 +426,11 @@ export function newRunScreen(app) {
       const start = lines.length;
       agents.forEach((ag, i) => {
         const on = st.lead.agent === ag.id;
-        const model = on ? chooser(T, loading ? `${spin(a)} models…` : modelLabel(st.lead.model), true) : T.faint(modelLabel(modelChoices(st.models, ag.id)[0]));
+        const model = on ? `${chooser(T, loading ? `${spin(a)} models…` : modelLabel(st.lead.model), true)}${effortTag(T, st.lead.effort)}` : T.faint(modelLabel(modelChoices(st.models, ag.id)[0]));
         lines.push(`${on ? T.accent('◉') : T.faint('○')} ${pad(vend(T, ag.id, T.bold(ag.label)), 16)} ${pad(model, Math.max(20, w - 34))} ${statusOf(a, ag.id)}`);
       });
-      return { title: 'Who leads?', row: start + agents.findIndex((x) => x.id === st.lead.agent), lines };
+      lines.push('', T.faint(`t sets how hard it thinks${EFFORTS[st.lead.agent] ? ` (${EFFORTS[st.lead.agent].filter(Boolean).join(' · ')})` : ''} · + types a model that is not listed`));
+      return { title: 'Who leads?', row: start + agents.findIndex((x) => x.id === st.lead.agent), lines: [...lines, ...typeModelLines(T, w)] };
     }
     if (st.step === 2) {
       const lines = [...para(T, 'The members do the work. Cheaper or local models are fine here: the lead checks everything.', w), ''];
@@ -348,7 +442,7 @@ export function newRunScreen(app) {
         const box_ = m.on ? T.green('◉') : T.faint('○');
         const name = modelLabel(m.models[0] ?? m.model);
         const more = m.models.length > 1 ? ` +${m.models.length - 1}` : '';
-        const model = picked && !st.modelPick ? chooser(T, loading ? `${spin(a)} models…` : `${cut(name, 24 - more.length)}${more}`, true) : `${T.muted(cut(name, 26 - more.length))}${T.accent(more)}`;
+        const model = `${picked && !st.modelPick ? chooser(T, loading ? `${spin(a)} models…` : `${cut(name, 24 - more.length)}${more}`, true) : `${T.muted(cut(name, 26 - more.length))}${T.accent(more)}`}${effortTag(T, m.effort)}${m.parallel > 1 ? T.cyan(` ×${m.parallel}`) : ''}`;
         const role = st.roleEdit?.id === ag.id ? `${T.muted('role')} ${fieldLines(T, st.roleEdit.f, 24, { placeholder: 'e.g. backend', maxLines: 1 })[0]}` : m.role ? T.cyan(`· ${m.role}`) : picked ? T.faint('e: add a role') : '';
         if (picked) row = lines.length;
         lines.push(`${box_} ${pad(vend(T, ag.id, m.on ? T.bold(ag.label) : ag.label), 16)} ${pad(model, 30)} ${role}${ag.id === st.lead.agent ? T.faint('  (also leads)') : ''}`);
@@ -370,8 +464,8 @@ export function newRunScreen(app) {
           lines.push(`  ${T.faint('╰')} ${T.faint(m.models.length > 1 ? `${m.models.length} models: the lead routes each task to one of them` : m.models.length ? 'one model: add more to let the lead choose' : 'none picked: it runs on its default model')}`);
         }
       });
-      lines.push('', T.faint(`${writers()} member${writers() === 1 ? '' : 's'} · space turns one on or off · m gives one several models · a all`));
-      return { title: 'Who is on the team?', row, lines };
+      lines.push('', T.faint(`${writers()} member${writers() === 1 ? '' : 's'} · space on/off · m several models · t thinking · p how many tasks at once (×2 = two side by side) · + type a model · a all`));
+      return { title: 'Who is on the team?', row, lines: [...lines, ...typeModelLines(T, w)] };
     }
     if (st.step === 3) {
       const lines = [...para(T, 'After the lead signs off, an auditor from another vendor checks the result and can send it back.', w), ''];
@@ -381,15 +475,20 @@ export function newRunScreen(app) {
       lines.push(`${sel === 1 ? T.accent('◉') : T.faint('○')} ${T.bold('Pick one from another vendor for me')}  ${T.faint('recommended')}`);
       agents.forEach((ag, i) => {
         const on = sel === 2 + i;
-        lines.push(`${on ? T.accent('◉') : T.faint('○')} ${pad(vend(T, ag.id, T.bold(ag.label)), 16)} ${on ? chooser(T, modelLabel(st.audit.model), true) : ''}`);
+        lines.push(`${on ? T.accent('◉') : T.faint('○')} ${pad(vend(T, ag.id, T.bold(ag.label)), 16)} ${on ? `${chooser(T, modelLabel(st.audit.model), true)}${effortTag(T, st.audit.effort)}` : ''}`);
       });
-      return { title: 'An auditor?', row: start + sel, lines };
+      return { title: 'An auditor?', row: start + sel, lines: [...lines, ...typeModelLines(T, w)] };
     }
     if (st.step === 4) {
       const rows = optRows();
       const lines = [...para(T, 'How the team works, and what happens when it is done.', w), ''];
       const start = lines.length;
       for (const r of rows) {
+        if (r === 'access') {
+          const [, name, what] = ACCESS.find(([k]) => k === st.access);
+          lines.push(`${T.accent('▸')} ${T.bold('What agents may do')}  ${chooser(T, name, st.row === rows.indexOf('access'))}  ${T.muted(what)}`);
+          if (st.row === rows.indexOf('access')) lines.push(...para(T, st.access === 'ask' ? 'Claude Code asks you on the dashboard and in the conversation (y allow, a always, n no). Codex and the other CLIs cannot ask while they work: give the run full access if they need more than tests, builds and edits.' : st.access === 'full' ? 'Writers run with their CLI\'s full autonomy (Claude Code bypassPermissions, Codex without its sandbox, …), so they can open apps like Safari, install things and use the network. You can switch it back with /models while the team works.' : 'Like before: anything outside tests, builds and file edits is refused without asking.', w).map((l) => `   ${T.faint(l)}`));
+        }
         if (r === 'worktrees') lines.push(`${st.worktrees ? T.green('◉') : T.faint('○')} ${T.bold('Writers work at the same time')}  ${T.muted('each in its own git worktree; changes merge back')}`);
         if (r === 'grill') lines.push(`${st.grill ? T.green('◉') : T.faint('○')} ${T.bold('The lead asks me first')}  ${T.muted('decisions only, each with its recommended answer')}`);
         if (r === 'approve') lines.push(`${st.approve ? T.green('◉') : T.faint('○')} ${T.bold('I approve the plan before anyone works')}  ${T.muted('a approves it on the dashboard, e asks the lead for a change')}`);
@@ -405,7 +504,7 @@ export function newRunScreen(app) {
     const lines = [
       ...renderMarkdown(T, `**Goal:** ${st.goal.value}`, w),
       '',
-      ...(team ? orgChart(compactModels(team), manifestOf(a.cwd), T).split('\n') : [T.red(err || 'Pick at least one member.')]),
+      ...(team ? orgChart(compactModels(team), manifest, T).split('\n') : [T.red(err || 'Pick at least one member.')]),
       '',
       ...(team?.members.some((m) => m.models) ? [
         T.bold('The lead picks a model per task'),
@@ -427,17 +526,31 @@ function optionsFor(q) {
   const same = (a, b) => a.trim().toLowerCase() === String(b || '').trim().toLowerCase();
   const opts = q.options.map((o) => ({ label: o, value: o, rec: same(o, q.recommended) }));
   if (q.recommended && !opts.some((o) => o.rec)) opts.unshift({ label: q.recommended, value: q.recommended, rec: true });
-  opts.push({ label: 'My own answer…', custom: true }, { label: 'Let the lead decide', value: 'your call (use your recommendation)' });
+  opts.push({ label: 'My own answer…', custom: true }, { label: 'Let the lead decide', value: LEADS_CALL });
   return opts;
+}
+const LEADS_CALL = 'your call (use your recommendation)';
+
+/** Where the cursor starts on a question: on its earlier answer when there is one, else on the recommendation. */
+export function choiceFor(q, answer) {
+  const opts = optionsFor(q);
+  if (answer !== undefined && answer !== null) {
+    const i = opts.findIndex((o) => !o.custom && o.value === answer);
+    if (i > -1) return { choice: i, custom: null };
+    return { choice: opts.findIndex((o) => o.custom), custom: { value: String(answer), cursor: [...String(answer)].length } };
+  }
+  return { choice: Math.max(0, opts.findIndex((o) => o.rec)), custom: null };
 }
 
 export function interviewScreen(app, params) {
   const { team, goal } = params;
-  const st = { phase: 'thinking', raw: '', started: Date.now(), round: 1, max: 3, qs: [], qi: 0, answers: [], choice: 0, custom: null, resolve: null, brief: null, history: [], error: '', scroll: 0, change: null, cancelled: false, usage: { costUsd: 0, inputTokens: 0, outputTokens: 0 } };
+  const st = { phase: 'thinking', raw: '', started: Date.now(), round: 1, max: 3, qs: [], qi: 0, answers: [], preset: null, canGoBack: false, leaveArmed: 0, choice: 0, custom: null, resolve: null, brief: null, history: [], error: '', scroll: 0, change: null, cancelled: false, usage: { costUsd: 0, inputTokens: 0, outputTokens: 0 } };
   const manifest = manifestOf(app.cwd);
+  // Put the cursor (and a typed answer) where question qi was answered before, if it was.
+  const land = (prev) => { const c = choiceFor(st.qs[st.qi], prev); st.choice = c.choice; st.custom = null; st.prefill = c.custom; };
   const ask = (qs, meta) => new Promise((resolve) => {
-    Object.assign(st, { phase: 'question', qs, qi: 0, answers: [], round: meta.round, max: meta.maxRounds, resolve, custom: null });
-    st.choice = Math.max(0, optionsFor(qs[0]).findIndex((o) => o.rec));
+    Object.assign(st, { phase: 'question', qs, qi: 0, answers: [], round: meta.round, max: meta.maxRounds, resolve, preset: meta.answers || null, canGoBack: Boolean(meta.canGoBack), leaveArmed: 0 });
+    land(st.preset?.[0]);
     app.paint();
   });
   const think = () => {
@@ -449,14 +562,24 @@ export function interviewScreen(app, params) {
   think();
   const answer = (value) => {
     st.answers.push(value);
-    if (st.qi + 1 < st.qs.length) { st.qi++; st.choice = Math.max(0, optionsFor(st.qs[st.qi]).findIndex((o) => o.rec)); }
+    if (st.qi + 1 < st.qs.length) { st.qi++; land(st.preset?.[st.qi]); }
     else { const r = st.resolve; st.resolve = null; Object.assign(st, { phase: 'thinking', raw: '', started: Date.now() }); r(st.answers); }
+  };
+  // Back one question; from a round's first question back to the round before (no new call to the
+  // lead: runBrief asks that round again with its answers). From the very first one, leaving the
+  // interview takes a second press, so one stray key does not throw the answers away.
+  const back = (a) => {
+    if (st.qi > 0) { st.qi--; land(st.answers.pop()); return; }
+    if (st.canGoBack) { const r = st.resolve; st.resolve = null; r({ back: true }); return; }
+    if (Date.now() - st.leaveArmed < 4000) { st.cancelled = true; st.resolve?.(null); a.pop(); return; }
+    st.leaveArmed = Date.now();
+    a.say(a.T.yellow('This is the first question: esc again leaves the questions (nothing has started).'));
   };
   return {
     title: 'The lead asks',
     live: true,
     get typing() { return Boolean(st.custom || st.change); },
-    keys: () => (st.phase === 'question' ? (st.custom ? [['enter', 'answer'], ['esc', 'cancel']] : [['↑↓', 'choose'], ['enter', 'answer'], ['d', 'done asking'], ['esc', 'previous']])
+    keys: () => (st.phase === 'question' ? (st.custom ? [['enter', 'answer'], ['esc', 'cancel']] : [['↑↓', 'choose'], ['enter', 'answer'], ['←/esc', st.qi > 0 || st.canGoBack ? 'previous question' : 'leave'], ['d', 'done: the lead decides the rest']])
       : st.phase === 'brief' ? (st.change ? [['enter', 'send'], ['esc', 'cancel']] : [['enter', 'accept and start'], ['c', 'ask for a change'], ['↑↓', 'scroll'], ['esc', 'cancel']])
         : [['esc', 'cancel']]),
     onKey(key, a) {
@@ -476,9 +599,9 @@ export function interviewScreen(app, params) {
         if (key === '\u001b[A' || key === 'k') st.choice = (st.choice - 1 + opts.length) % opts.length;
         else if (key === '\u001b[B' || key === 'j') st.choice = (st.choice + 1) % opts.length;
         else if (/^[1-9]$/.test(key) && opts[Number(key) - 1]) st.choice = Number(key) - 1;
-        else if (key === '\r') { const o = opts[st.choice]; if (o.custom) st.custom = { value: '', cursor: 0 }; else answer(o.value); }
-        else if (key === 'd') { const r = st.resolve; st.resolve = null; Object.assign(st, { phase: 'thinking', raw: '', started: Date.now() }); r(st.answers.length ? [...st.answers, ...st.qs.slice(st.answers.length).map(() => 'your call (use your recommendation)')] : null); }
-        else if (key === '\u001b') { if (st.qi > 0) { st.qi--; st.answers.pop(); st.choice = 0; } else { st.cancelled = true; st.resolve?.(null); a.pop(); } }
+        else if (key === '\r' || key === '\u001b[C') { const o = opts[st.choice]; if (o.custom) st.custom = st.prefill || { value: '', cursor: 0 }; else answer(o.value); }
+        else if (key === 'd') { const r = st.resolve; st.resolve = null; Object.assign(st, { phase: 'thinking', raw: '', started: Date.now() }); r(st.answers.length ? [...st.answers, ...st.qs.slice(st.answers.length).map(() => LEADS_CALL)] : null); }
+        else if (key === '\u001b' || key === '\u001b[D' || key === '\u007f') back(a);
         return true;
       }
       if (st.phase === 'brief') {
@@ -513,6 +636,8 @@ export function interviewScreen(app, params) {
           ? [T.red(`The lead could not prepare the brief: ${st.error}`), '', T.muted('esc goes back.')]
           : [
             `${T.accent(spin(a))} ${T.bold(leadLabel)} ${st.answers.length ? 'is thinking about your answers' : 'is reading the repo and your goal'}  ${T.faint(`${secs}s`)}`,
+            ...(nowDoing(team.agent, st.raw) ? [T.muted(`  ${nowDoing(team.agent, st.raw)}`)] : []),
+            ...(st.answers.length ? [T.muted('  If your answers settle it, it writes the whole brief now: that can take a few minutes.')] : []),
             '',
             T.muted('It looks up facts itself and will only ask you the decisions, each with its recommended answer.'),
             '',
@@ -531,14 +656,24 @@ export function interviewScreen(app, params) {
           ...renderMarkdown(T, q.question !== q.title ? q.question : '', w - 6),
           '',
         ];
-        const start = lines.length;
+        let selRow = -1;
         opts.forEach((o, i) => {
           const on = i === st.choice;
-          lines.push(`${on ? T.accent('❯') : ' '} ${T.faint(`${i + 1}`)}  ${o.custom ? T.cyan(o.label) : on ? T.bold(o.label) : o.label}${o.rec ? `  ${T.green('★ recommended')}` : ''}`);
+          // Long answers wrap under their number instead of being cut off at the edge.
+          const text = o.custom && st.prefill && !st.custom ? `${o.label} ${st.prefill.value}` : o.label;
+          const parts = wrap(text, Math.max(10, w - 6 - 5 - (o.rec ? 15 : 0)));
+          if (on) selRow = lines.length;
+          parts.forEach((p, j) => {
+            const body = o.custom ? T.cyan(p) : on ? T.bold(p) : p;
+            lines.push(j === 0 ? `${on ? T.accent('❯') : ' '} ${T.faint(`${i + 1}`)}  ${body}${o.rec && parts.length === 1 ? `  ${T.green('★ recommended')}` : ''}` : `     ${body}${o.rec && j === parts.length - 1 ? `  ${T.green('★ recommended')}` : ''}`);
+          });
         });
+        if (st.qi === 0 && st.canGoBack && !st.custom) lines.push('', T.faint('← goes back to the previous round, with your answers kept.'));
         if (st.custom) lines.push('', ...box(T, { width: w - 6, active: true, title: T.muted('your answer'), lines: fieldLines(T, st.custom, w - 10) }));
         if (st.answers.length) lines.push('', T.faint('answered: ') + st.answers.map((x, i) => `${T.muted(`Q${i + 1}`)} ${cut(x, 30)}`).join(T.faint(' · ')));
-        return center(box(T, { title: `${T.bold('The lead asks')} ${T.muted('·')} ${leadLabel}`, lines, width: w, height: H, active: true, selectRow: st.custom ? -1 : start + st.choice }));
+        if (st.round < st.max) lines.push('', ...wrap(`After this round the lead may ask up to ${st.max - st.round} more (only what your answers leave open), then writes the brief for you to accept.`, w - 6).map((l) => T.faint(l)));
+        if (Date.now() - st.leaveArmed < 4000) lines.push('', T.yellow('This is the first question: esc again leaves the questions (nothing has started).'));
+        return center(box(T, { title: `${T.bold('The lead asks')} ${T.muted('·')} ${leadLabel}`, lines, width: w, height: H, active: true, selectRow: st.custom ? -1 : selRow }));
       }
       // brief
       const body = renderMarkdown(T, st.brief.brief, w - 6);
@@ -578,8 +713,8 @@ const watchRun = (app, getId, done, { stay = false } = {}) => app.suspend(async 
 }, { pauseAfter: false });
 
 /** Run the team on the live dashboard, then show the result screen in the app. */
-export function startRun(app, { goal, team, worktrees, approvePlan = false, brief = null, briefQa = [], briefUsage = null, leadSession = null, after = 'ask' }) {
-  const job = startJob(app, (onEvent) => runTeam(app.cwd, { goal, team, worktrees, approvePlan, brief, briefQa, briefUsage, leadSession, from: 'human', onEvent }));
+export function startRun(app, { goal, team, worktrees, approvePlan = false, brief = null, briefQa = [], briefUsage = null, leadSession = null, after = 'ask', access = 'ask' }) {
+  const job = startJob(app, (onEvent) => runTeam(app.cwd, { goal, team, worktrees, approvePlan, brief, briefQa, briefUsage, leadSession, access, from: 'human', onEvent }));
   // Replace the form with the conversation (the run's menu behind it), then open the dashboard.
   while (app.stack.length > 1) app.stack.pop();
   const { ctl } = openConversation(app, { job, after, title: cut(goal, 40) });
@@ -610,6 +745,8 @@ function runController(app, { runId = null, job = null, after = 'ask', record = 
   c.id = () => c.job?.id || runId;
   c.rec = () => {
     if (!c.id() || !c.A) return null;
+    // One controller per run in this window: opened again from Home, it still has its job and its turn.
+    if (c.A.ctls?.get?.(c.id()) !== c && (c.job || !c.A.ctls?.has?.(c.id()))) (c.A.ctls ??= new Map()).set(c.id(), c);
     if (Date.now() - c.cache.at > 400) {
       let rec = readState(c.A.cwd).runs?.[c.id()] || null;
       // A run whose app or terminal was closed mid-way: close it, so the conversation can go on.
@@ -662,7 +799,7 @@ function runController(app, { runId = null, job = null, after = 'ask', record = 
  * and ship them. The conversation opens on top of it (see openConversation); Esc there comes here.
  */
 export function runResultScreen(app, opts = {}) {
-  const ctl = runController(app, opts);
+  const ctl = (opts.runId && !opts.job && app.ctls?.get?.(opts.runId)) || runController(app, opts);
   const screen = menuScreen({
     title: 'Run',
     intro: (a, w) => {
@@ -676,7 +813,7 @@ export function runResultScreen(app, opts = {}) {
         T.bold(cut(r.goal, w)),
         `${ctl.busy() ? `${T.accent(spin(a))} ${T.pill(String(r.status || 'running').toUpperCase(), PALETTE.accent)}` : runPillOf(T, r.status)} ${T.muted(`${tasks.filter((t) => t.status === 'done').length}/${tasks.length} tasks done`)}${r.costUsd ? T.muted(` · ${money(r.costUsd)}`) : ''}${r.audit?.status && r.audit.status !== 'pending' ? T.muted(` · audit ${r.audit.status}`) : ''}${r.followUps?.length ? T.muted(` · ${r.followUps.length} follow-up${r.followUps.length > 1 ? 's' : ''}`) : ''}${r.shipped ? T.green(` · on ${r.shipped.branch}`) : ''}`,
       ];
-      if (ctl.busy()) return [...head, ...wrap('The team is working. Watch it (1), or message an agent and it takes the message in without starting over.', w).map((l) => T.muted(l))];
+      if (ctl.busy()) return [...head, ...askLines(T, r, w), ...wrap('The team is working. Watch it (1), or message an agent and it takes the message in without starting over.', w).map((l) => T.muted(l))];
       // Things worth a second look: failed tasks (a model that stopped at its step limit, say).
       const failed = tasks.filter((t) => t.status === 'failed');
       for (const t of failed.slice(-3)) head.push(T.yellow(cut(`! ${t.id} ${t.assignee}: ${String(t.result || '').replace(/^FAILED:\s*/, '').split('\n')[0]}`, w)));
@@ -692,7 +829,13 @@ export function runResultScreen(app, opts = {}) {
       const talk = { key: '2', label: 'The conversation', hint: 'Talk with the lead the way you would in its own CLI: it answers, or takes what you ask for to the team. What the team did is there too.', run: (x) => x.push(conversationScreen(x, ctl)) };
       if (ctl.job?.error || (!r && !ctl.busy())) return [home];
       if (ctl.busy()) {
+        const ask = pendingAsks(r)[0];
         return [
+          ...(ask ? [
+            { key: 'y', label: `Allow: ${ask.node} may ${ask.title}`, hint: cut(ask.detail, 200), run: (x) => answerAsk(x, ctl, { allow: true }) },
+            { key: 'a', label: 'Always allow that for this run', hint: `${ask.keys.map((k) => k.replace(/^Bash:/, '')).join(', ')}: no more questions about it until the run ends.`, run: (x) => answerAsk(x, ctl, { allow: true, always: true }) },
+            { key: 'n', label: 'Say no', hint: 'It carries on without it (or reports what it needed).', run: (x) => answerAsk(x, ctl, { allow: false }) },
+          ] : []),
           { key: '1', label: 'Watch the team', hint: 'The live dashboard: who is doing what, each agent\'s instructions, activity and diff. There, m messages an agent and r sends a task back.', run: ctl.watch },
           talk,
           { key: '3', label: 'Message an agent', hint: 'It stops, takes your message in and carries on in the same session.', preview: (x, w) => peoplePreview(x, r, w), run: (x) => x.push(peopleScreen(x, () => (ctl.fresh(), ctl.rec()), { live: true })) },
@@ -793,12 +936,16 @@ const TASK_ICON = { done: ['green', '✓'], failed: ['red', '✗'], skipped: ['f
 const RUN_DOING = { planning: 'The lead is planning', supervising: 'The team is working', running: 'The team is working', reviewing: 'The lead is reviewing the work', auditing: 'The auditor is checking the lead\'s result' };
 const SLASH = [
   ['/watch', 'the live dashboard'],
+  ['/allow', 'yes to what an agent asks (/always: that kind of thing for the rest of the run)'],
+  ['/always', 'yes, and to that kind of command for the rest of the run'],
+  ['/deny', 'no to what an agent asks; add why after it'],
   ['/changes', 'what the team changed, as one diff'],
   ['/review', 'the lead\'s last review in full'],
   ['/report', 'the whole report'],
   ['/ship', 'commit the team\'s changes to a new branch'],
   ['/pr', 'commit, push and open a draft pull request'],
   ['/team', 'talk to one of the members'],
+  ['/models', 'change a model, how hard someone thinks, or who is on the team'],
   ['/open', 'open the lead\'s session in its own CLI'],
   ['/menu', 'the run\'s menu: replay, back home'],
 ];
@@ -863,9 +1010,11 @@ export function conversationScreen(app, ctl) {
     if (hit[0] === '/menu') return a.pop();
     if (hit[0] === '/watch') return ctl.watch(a);
     if (!r) return a.say(a.T.yellow('The run has not started yet.'));
+    if (['/allow', '/always', '/deny'].includes(hit[0])) return answerAsk(a, ctl, { allow: hit[0] !== '/deny', always: hit[0] === '/always', note: cmd.split(/\s+/).slice(1).join(' ') });
     if (hit[0] === '/review') return a.push(textScreen('The lead\'s review', (y, w) => renderMarkdown(y.T, r.review || '(none yet)', w)));
     if (hit[0] === '/report') return a.push(reportScreen(a, r));
     if (hit[0] === '/team') return a.push(peopleScreen(a, ctl.busy() ? () => (ctl.fresh(), ctl.rec()) : ctl.rec, { live: ctl.busy() }));
+    if (hit[0] === '/models') return r.team ? a.push(teamEditScreen(a, ctl)) : a.say(a.T.yellow('This run has no team record to change.'));
     if (ctl.busy()) return a.say(a.T.yellow('The team is still working: try that when it is done.'));
     if (hit[0] === '/changes') return a.push(textScreen('Changes', (y) => diffOf(y, r)));
     if (hit[0] === '/open') return openLead(r) ? openLead(r)(a) : a.say(a.T.yellow('The lead\'s CLI cannot resume its session.'));
@@ -917,7 +1066,7 @@ export function conversationScreen(app, ctl) {
       if (key === '\u001b[5~' || (key === '\u001b[A' && !st.f.value)) { st.scroll += key === '\u001b[A' ? 1 : 10; return true; }
       if (key === '\u001b[6~' || (key === '\u001b[B' && !st.f.value)) { st.scroll = Math.max(0, st.scroll - (key === '\u001b[B' ? 1 : 10)); return true; }
       if (key === '\u001b' && st.f.value) { clear(); return true; }
-      const r = editText(st.f, key);
+      const r = editText(st.f, key, { width: st.width });
       if (r.cancel) return false;
       if (r.submit) { send(a); return true; }
       st.f = r.f;
@@ -960,19 +1109,181 @@ export function conversationScreen(app, ctl) {
         else if (r.status === 'audit-rejected') body.push(...wrap(`The auditor rejected the result. Say "fix what the auditor found", or ask ${lead} what it thinks.`, w).map((l) => T.yellow(l)));
         body.push(T.muted(cut(r.shipped ? `Committed to ${r.shipped.branch}. Type what is next, or / for the commands.` : `Type what is next: ${lead} answers, or takes it to the team. /changes to look, /ship or /pr to commit.`, w)));
       }
+      const askBox = r ? askLines(T, r, W - 4) : [];
       const typed = st.f.value;
       const hints = typed.startsWith('/') && !typed.includes(' ') ? SLASH.filter(([c]) => c.startsWith(typed.toLowerCase())) : [];
       const hintLines = hints.map(([c, d]) => `  ${T.accent(c.padEnd(9))} ${T.muted(d)}`);
       const canType = !(busy && tn.phase === 'lead');
       const modeTitle = busy ? T.muted(`to ${lead}, while the team works`) : st.mode === 'auto' ? T.muted(`to ${lead} · it decides: answer, or the team does it`) : st.mode === 'talk' ? T.muted(`to ${lead} · just talk`) : T.yellow('straight to the team');
-      const input = box(T, { width: W - 4, active: canType, title: modeTitle, lines: fieldLines(T, st.f, W - 8, { placeholder: canType ? (busy ? `message ${lead}` : 'what next?') : `${lead} is answering…`, maxLines: 3, focused: canType }) });
-      const room = H - 2 - input.length - hintLines.length;
+      const input = box(T, { width: W - 4, active: canType, title: modeTitle, lines: fieldLines(T, st.f, (st.width = W - 8), { placeholder: canType ? (busy ? `message ${lead}` : 'what next?') : `${lead} is answering…`, maxLines: 3, focused: canType }) });
+      const room = H - 2 - input.length - hintLines.length - askBox.length;
       st.scroll = Math.min(st.scroll, Math.max(0, body.length - room));
       const end = body.length - st.scroll;
       const view = body.slice(Math.max(0, end - room), end);
       while (view.length < room) view.unshift('');
       const status = r ? `${busy ? T.pill(String(r.status || 'running').toUpperCase(), PALETTE.accent) : runPillOf(T, r.status)}${r.costUsd ? T.muted(` ${money(r.costUsd)}`) : ''}` : '';
-      return box(T, { title: `${T.bold('Conversation with')} ${r?.team ? personLabel(T, { name: lead, agent: leadAgent, model: r.team.model }) : T.bold(lead)}`, right: status, lines: [...view, ...hintLines, ...input], width: W, height: H, active: true });
+      return box(T, { title: `${T.bold('Conversation with')} ${r?.team ? personLabel(T, { name: lead, agent: leadAgent, model: r.team.model }) : T.bold(lead)}`, right: status, lines: [...view, ...askBox, ...hintLines, ...input], width: W, height: H, active: true });
+    },
+  };
+}
+
+/** Answer the oldest question an agent of this run asks (from the conversation or the run's menu). */
+function answerAsk(a, ctl, { allow, always = false, note = '' }) {
+  const r = ctl.rec();
+  const ask = pendingAsks(r)[0];
+  if (!ask) return a.say(a.T.yellow('Nobody is asking anything right now.'));
+  try {
+    answerApproval(a.cwd, { runId: r.id, id: ask.id, allow, always, note });
+    ctl.fresh();
+    const more = pendingAsks(ctl.rec()).length;
+    a.say(allow ? a.T.green(`✓ ${ask.node} may ${ask.title}${always ? ` (always: ${ask.keys.map((k) => k.replace(/^Bash:/, '')).join(', ')})` : ''}${more ? ` · ${more} more waiting` : ''}`) : a.T.yellow(`✗ told ${ask.node} no${more ? ` · ${more} more waiting` : ''}`));
+  } catch (e) { a.say(a.T.red(e.message)); }
+  return undefined;
+}
+
+/** What an agent waits for you to allow, as a box: who, what, the command, why, and how to answer. */
+export function askLines(T, r, w) {
+  const asks = pendingAsks(r);
+  if (!asks.length) return [];
+  const q = asks[0];
+  const iw = w - 4;
+  const detail = wrap(q.detail || '', iw - 2).slice(0, 4);
+  const lines = [
+    `${T.bold(q.node)} ${T.muted(`wants to ${q.title}${q.task ? ` (${q.task})` : ''}`)}`,
+    ...detail.map((l) => `  ${T.cyan(l)}`),
+    ...(q.why ? wrap(q.why, iw - 2).slice(0, 2).map((l) => `  ${T.muted(l)}`) : []),
+    `${T.accent(T.bold('/allow'))} ${T.muted('yes')}  ${T.accent(T.bold('/always'))} ${T.muted(`yes to ${cut(q.keys.map((k) => k.replace(/^Bash:/, '')).join(', '), 30)} for this run`)}  ${T.accent(T.bold('/deny'))} ${T.muted('no (add why)')}`,
+  ];
+  return box(T, { width: w, active: true, title: T.yellow(T.bold(`⚠ Waiting for you${asks.length > 1 ? ` · ${asks.length} questions` : ''}`)), right: T.faint('/models: full access stops the questions'), lines });
+}
+
+/**
+ * Change the team of a conversation, also while it works: a model, how hard someone thinks, how
+ * many tasks a member takes at once, someone added or taken off. A changed model or thinking level
+ * is used from that person's next run (even in the turn going on); who is on the team changes
+ * from the next turn, because the plan of this one is already handed out.
+ */
+function teamEditScreen(app, ctl) {
+  const rec0 = ctl.rec();
+  const def = teamDef(rec0.team);
+  const orig = new Map([def.lead, ...def.members, ...(def.auditor ? [def.auditor] : [])].map((n) => [n.name, { model: n.model || null, effort: n.effort || null }]));
+  const all = (app.data.agents() || []).filter((x) => x.installed);
+  const label = (id) => all.find((x) => x.id === id)?.label || agentLabelOf(id);
+  const st = { row: 1, models: null, typeModel: null, dirty: false }; // row 0: what agents may do
+  const ids = [...new Set([def.lead.agent, ...def.members.map((m) => m.agent), def.auditor?.agent, ...all.map((x) => x.id)].filter(Boolean))];
+  modelsByAgent(ids).then((m) => { st.models = m; app.paint(); }).catch(() => { st.models = {}; app.paint(); });
+  const rows = () => [
+    { kind: 'access' },
+    { kind: 'lead', node: def.lead },
+    ...def.members.map((node) => ({ kind: 'member', node })),
+    ...(def.auditor ? [{ kind: 'auditor', node: def.auditor }] : []),
+    ...all.map((x) => ({ kind: 'add', agent: x.id })),
+  ];
+  const setModel = (node, id) => {
+    node.model = id || undefined;
+    if (node.models) node.models = id ? [id, ...node.models.filter((x) => x !== id)] : undefined;
+    st.dirty = true;
+  };
+  const save = (a) => {
+    if (!st.dirty) return true;
+    let team;
+    try { team = normalizeTeam(def); } catch (e) { a.say(a.T.red(e.message)); return false; }
+    const busy = ctl.busy();
+    const overrides = {};
+    for (const n of [def.lead, ...def.members, ...(def.auditor ? [def.auditor] : [])]) {
+      const o = orig.get(n.name);
+      if (o && (o.model !== (n.model || null) || o.effort !== (n.effort || null))) overrides[n.name] = { model: n.model || null, effort: n.effort || '' };
+    }
+    updateRun(a.cwd, rec0.id, (r) => { r.team = team; if (busy && Object.keys(overrides).length) r.overrides = { ...(r.overrides || {}), ...overrides }; });
+    ctl.fresh?.();
+    a.say(a.T.green(busy ? '✓ Saved. A new model or thinking level is used from each one\'s next run; someone added or taken off joins from the next turn.' : '✓ Saved: the next turn works with this team.'));
+    return true;
+  };
+  return {
+    title: 'Team',
+    live: true,
+    get typing() { return Boolean(st.typeModel); },
+    keys: () => (st.typeModel ? [['enter', 'use this model'], ['esc', 'cancel']]
+      : rows()[st.row]?.kind === 'add' ? [['↑↓', 'move'], ['enter', 'add to the team'], ['esc', 'save and go back']]
+        : rows()[st.row]?.kind === 'access' ? [['↑↓', 'move'], ['←→', 'change (at once)'], ['esc', 'save and go back']]
+        : [['↑↓', 'move'], ['←→', 'model'], ['t', 'thinking'], ['+', 'type a model'], ...(rows()[st.row]?.kind === 'member' ? [['p', 'tasks at once'], ['x', 'take off']] : []), ['esc', 'save and go back']]),
+    onKey(key, a) {
+      const list = rows();
+      const cur = list[st.row];
+      if (st.typeModel) {
+        const r = editText(st.typeModel.f, key);
+        if (r.cancel) st.typeModel = null;
+        else if (r.submit) {
+          const id = r.f.value.trim(); const node = st.typeModel.node; st.typeModel = null;
+          if (id) { typedModel(st, node.agent, id); setModel(node, id); }
+        } else st.typeModel.f = r.f;
+        return true;
+      }
+      if (key === '\u001b' || key === 'q') { if (save(a)) a.pop(); return true; }
+      if (key === '\u001b[A' || key === 'k') st.row = (st.row - 1 + list.length) % list.length;
+      else if (key === '\u001b[B' || key === 'j') st.row = (st.row + 1) % list.length;
+      else if (cur?.kind === 'access') {
+        const lr = key === '\u001b[D' ? -1 : key === '\u001b[C' || key === ' ' || key === '\r' ? 1 : 0;
+        if (lr) {
+          // Takes effect at once: a question waiting now is allowed when you give full access.
+          const next = cycle(accessIds, normAccess(ctl.rec()?.access), lr);
+          updateRun(a.cwd, rec0.id, (r) => { r.access = next; });
+          ctl.fresh?.();
+          a.say(a.T.green(`✓ ${ACCESS.find(([k]) => k === next)[1]}: ${ACCESS.find(([k]) => k === next)[2]}`));
+        }
+      } else if (cur?.kind === 'add') {
+        if (key === '\r' || key === ' ') {
+          const model = modelChoices(st.models, cur.agent)[0] || undefined;
+          def.members.push({ agent: cur.agent, model, mode: 'write', members: [] });
+          // Its name now (claude-2), as the team will call it, so you see who you added.
+          try { const named = teamDef(normalizeTeam(def)); def.members.at(-1).name = named.members.at(-1).name; } catch { /* named on save */ }
+          st.dirty = true;
+          st.row = 1 + def.members.length; // on the new member (row 0 is what agents may do, 1 the lead)
+          a.say(a.T.green(`✓ ${def.members.at(-1).name || label(cur.agent)} joins the team from the next turn. x takes them off again.`));
+        }
+      } else if (cur) {
+        const node = cur.node;
+        const lr = key === '\u001b[D' ? -1 : key === '\u001b[C' ? 1 : 0;
+        if (lr) setModel(node, cycle(modelChoices(st.models, node.agent), node.model ?? null, lr));
+        else if (key === 't') { const n = nextEffort(node.agent, node.effort, label(node.agent)); if (n.error) a.say(a.T.yellow(n.error)); else { node.effort = n.effort || undefined; st.dirty = true; } }
+        else if (key === '+') st.typeModel = { node, agent: node.agent, f: { value: '', cursor: 0 } };
+        else if (key === 'p' && cur.kind === 'member') { node.parallel = (node.parallel || 1) >= 4 ? undefined : (node.parallel || 1) + 1; st.dirty = true; }
+        else if (key === 'x' && cur.kind === 'member') {
+          if (def.members.length < 2) a.say(a.T.yellow('A team needs at least one member besides the lead.'));
+          else { def.members.splice(def.members.indexOf(node), 1); st.dirty = true; st.row = Math.min(st.row, rows().length - 1); a.say(a.T.yellow(`${node.name} leaves the team from the next turn.`)); }
+        }
+      }
+      return true;
+    },
+    render(a, W, H) {
+      const T = a.T;
+      const w = W - 6;
+      const busy = ctl.busy();
+      const lines = [
+        ...para(T, busy ? 'The team is working. A new model or thinking level is used from that person\'s next run, even in this turn; someone you add or take off joins or leaves from the next turn.' : 'The next turn works with this team. Changes are saved when you go back.', w),
+        '',
+      ];
+      let sel = -1;
+      let addHead = false;
+      rows().forEach((row, i) => {
+        if (row.kind === 'add' && !addHead) { addHead = true; lines.push('', T.bold('Add someone')); }
+        if (i === st.row) sel = lines.length;
+        const on = i === st.row;
+        if (row.kind === 'add') { lines.push(`${T.accent('+')} ${vend(T, row.agent, label(row.agent))}`); return; }
+        if (row.kind === 'access') {
+          const [, name, what] = ACCESS.find(([k]) => k === normAccess(ctl.rec()?.access));
+          lines.push(`${T.accent('▸')} ${pad(T.bold('What agents may do'), 22)} ${chooser(T, name, on)}  ${T.muted(cut(what, Math.max(10, w - 44)))}`, '');
+          return;
+        }
+        const n = row.node;
+        const mark = row.kind === 'lead' ? T.accent('★') : row.kind === 'auditor' ? T.magenta('◎') : T.faint('·');
+        const name = modelLabel(n.model) + (n.models?.length > 1 ? ` +${n.models.length - 1}` : '');
+        const model = on ? chooser(T, st.models ? name : `${spin(a)} models…`, true) : T.muted(name);
+        lines.push(`${mark} ${pad(T.bold(cut(n.name, 14)), 15)} ${pad(vend(T, n.agent, label(n.agent)), 14)} ${model}${effortTag(T, n.effort)}${n.parallel > 1 ? T.cyan(` ×${n.parallel}`) : ''}${row.kind === 'lead' ? T.faint('  lead') : row.kind === 'auditor' ? T.faint('  auditor') : ''}`);
+      });
+      if (st.typeModel) lines.push('', ...box(T, { width: Math.max(20, w - 2), active: true, title: T.muted(`a model for ${label(st.typeModel.agent)} (its CLI must know the name)`), lines: fieldLines(T, st.typeModel.f, Math.max(10, w - 6), { placeholder: st.typeModel.agent === 'claude' ? 'e.g. opus, or claude-opus-5-6' : 'the model name, as its CLI takes it', maxLines: 1 }) }));
+      lines.push('', T.faint('←→ model · t thinking · + type a model · p tasks at once · x take a member off'));
+      return box(T, { title: `${T.bold('The team')} ${T.muted(`· ${cut(rec0.goal || '', 40)}`)}`, right: st.dirty ? T.yellow('changed') : '', lines, width: W, height: H, active: true, selectRow: sel });
     },
   };
 }
@@ -1060,7 +1371,7 @@ function chatScreen(app, runId, person) {
       if (key === '\t') { st.mode = st.mode === 'read' ? 'write' : 'read'; return true; }
       if (key === '\u001b[5~') { st.scroll += 5; return true; }
       if (key === '\u001b[6~') { st.scroll = Math.max(0, st.scroll - 5); return true; }
-      const r = editText(st.f, key);
+      const r = editText(st.f, key, { width: st.width });
       if (r.cancel) return false;
       if (r.submit) { send(a); return true; }
       st.f = r.f;
@@ -1083,7 +1394,7 @@ function chatScreen(app, runId, person) {
         body.push(`${vend(T, person.agent, T.bold(person.name))} ${T.accent(spin(a))} ${T.muted(`${Math.round((Date.now() - st.busy.started) / 1000)}s`)}`);
         body.push(...activityOf(person.agent, st.busy.raw).slice(-6).map((s) => `  ${s.startsWith('$') ? T.yellow(s) : T.muted(s)}`));
       }
-      const input = box(T, { width: W - 4, active: !st.busy, title: st.mode === 'write' ? T.yellow('may edit files') : T.muted('read-only'), lines: fieldLines(T, st.f, W - 8, { placeholder: st.busy ? 'waiting for the answer…' : `message ${person.name}`, maxLines: 3, focused: !st.busy }) });
+      const input = box(T, { width: W - 4, active: !st.busy, title: st.mode === 'write' ? T.yellow('may edit files') : T.muted('read-only'), lines: fieldLines(T, st.f, (st.width = W - 8), { placeholder: st.busy ? 'waiting for the answer…' : `message ${person.name}`, maxLines: 3, focused: !st.busy }) });
       const room = H - 2 - input.length;
       st.scroll = Math.min(st.scroll, Math.max(0, body.length - room));
       const end = body.length - st.scroll;
@@ -1258,7 +1569,7 @@ export function inputScreen({ title, prompt, placeholder = '', onSubmit, lines =
     typing: true,
     keys: () => [['enter', 'save'], ['esc', 'back']],
     onKey(key, a) {
-      const r = editText(st.f, key);
+      const r = editText(st.f, key, { width: st.width });
       if (r.cancel) return false;
       if (r.submit) { if (st.f.value.trim()) onSubmit(st.f.value.trim(), a); return true; }
       st.f = r.f;
@@ -1266,7 +1577,7 @@ export function inputScreen({ title, prompt, placeholder = '', onSubmit, lines =
     },
     render(a, W, H) {
       const T = a.T;
-      return box(T, { title: T.bold(title), lines: [...para(T, prompt, W - 4), '', ...box(T, { width: W - 4, active: true, lines: fieldLines(T, st.f, W - 8, { placeholder, maxLines: lines }) })], width: W, height: H, active: true });
+      return box(T, { title: T.bold(title), lines: [...para(T, prompt, W - 4), '', ...box(T, { width: W - 4, active: true, lines: fieldLines(T, st.f, (st.width = W - 8), { placeholder, maxLines: lines }) })], width: W, height: H, active: true });
     },
   };
 }

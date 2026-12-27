@@ -13,8 +13,8 @@ document.documentElement.classList.toggle('mac', navigator.userAgent.includes('M
 
 const MODELS = [
   ['', 'Automatic model'],
-  ['anthropic:claude-opus-5-5', 'Claude Opus 5.5'],
-  ['anthropic:claude-sonnet-5-5', 'Claude Sonnet 5.5'],
+  ['anthropic:claude-opus-5-6', 'Claude Opus 5.5'],
+  ['anthropic:claude-sonnet-5-6', 'Claude Sonnet 5.5'],
   ['openai:gpt-5.5', 'GPT-5.5'],
   ['gemini:gemini-3-pro', 'Gemini 3 Pro'],
   ['ollama:qwen2.5vl', 'Qwen 2.5 VL (local)'],

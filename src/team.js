@@ -5,7 +5,7 @@
 //   lead  claude@claude-fable-5-2
 //   ├─ backend  codex@gpt-5.5            (write)
 //   ├─ tests    gemini@gemini-3-pro      (write)
-//   └─ review   claude@claude-sonnet-5-5 (read)
+//   └─ review   claude@claude-sonnet-5-6 (read)
 //
 // Every assignment, status change and result goes through .headagent/bus/ (so `headagent top`,
 // `headagent log -f` and every agent's MCP tools see it), and the live org chart is kept in
@@ -18,11 +18,14 @@ import { appendMemory, bundlePath, ensureIgnored, parseMemory } from './bundle.j
 import { conversationIds, conversationRecap, conversationRel, readConversation, writeConversation } from './conversation.js';
 import { claimTask, completeTask, createTask, inbox, logOffset, readLogFrom, readState, releaseFiles, send, updateRun } from './bus.js';
 import { manifestOf, verdictOf } from './orchestrate.js';
-import { MODES, RUNNERS, SHELL_HINT, delegatePrompt, getRunner, installedAgents, runSteerable, steerMarker } from './runners.js';
+import { HARD_TIMEOUT_MS, IDLE_TIMEOUT_MS, MODES, RUNNERS, SHELL_HINT, delegatePrompt, getRunner, installedAgents, runSteerable, steerMarker, stoppedAtRefusal } from './runners.js';
+import { redact } from './redact.js';
 import { readText, slugify, truncate, writeText } from './util/fs.js';
+import { isBuildFailure, removeGateBuild, xcodeGate } from './xcode.js';
 import { applyPatch, createWorktree, diffStat, rebaseSnapshot, diffSince, isGitRepo, removeWorktree, snapshotCommit, worktreePatch } from './worktree.js';
 import { parseAgentSpec } from './spec.js';
-import { skillsIndex } from './skills.js';
+import { claudePluginSkills, skillsIndex } from './skills.js';
+import { modeFor, normAccess, pendingAsks } from './approvals.js';
 import { spawn } from 'node:child_process';
 
 /** Can this member take read (research / review) tasks? Goose, say, runs only in write mode. */
@@ -59,6 +62,9 @@ export function normalizeTeam(def) {
       agent: n.agent,
       model: models[0] || undefined,
       ...(models.length > 1 ? { models } : {}),
+      ...(n.effort ? { effort: String(n.effort) } : {}),
+      // How many of its tasks a member may work on at once (each one a separate run of its CLI).
+      ...(Number(n.parallel) > 1 ? { parallel: Math.min(8, Math.floor(Number(n.parallel))) } : {}),
       role: n.role || (isLead ? 'lead' : undefined),
       mode: n.mode || (n.role && READ_ROLES.test(n.role) ? 'read' : 'write'),
       members: [],
@@ -72,7 +78,7 @@ export function normalizeTeam(def) {
   if (!lead.members.length) throw new Error('A team needs at least one member besides the lead.');
   if (def.auditor) {
     const a = toNode(def.auditor);
-    lead.auditor = { name: uniq(a.name || 'auditor'), agent: a.agent, model: a.model || undefined, role: a.role || 'independent auditor', mode: 'read', members: [] };
+    lead.auditor = { name: uniq(a.name || 'auditor'), agent: a.agent, model: a.model || undefined, ...(a.effort ? { effort: String(a.effort) } : {}), role: a.role || 'independent auditor', mode: 'read', members: [] };
   }
   return lead;
 }
@@ -137,7 +143,26 @@ export function flattenTeam(lead) {
 export function describeNode(n, manifest = {}) {
   let label = n.agent;
   try { label = getRunner(n.agent, manifest).label; } catch { /* unknown agent: keep id */ }
-  return `${label}${n.models?.length > 1 ? ` · ${n.models.join(' / ')}` : n.model ? ` · ${n.model}` : ''}`;
+  return `${label}${n.models?.length > 1 ? ` · ${n.models.join(' / ')}` : n.model ? ` · ${n.model}` : ''}${n.effort ? ` · ${n.effort} effort` : ''}${n.parallel > 1 ? ` · up to ${n.parallel} tasks at once` : ''}`;
+}
+
+/**
+ * A normalized team back into the shape normalizeTeam takes, so it can be changed (a model, a
+ * member more) and normalized again: names, roles and sub-teams are kept.
+ */
+export function teamDef(lead) {
+  const strip = ({ name, agent, model, models, effort, parallel, role, mode, members }) => ({ name, agent, model, models, effort, parallel, role, mode, members: (members || []).map(strip) });
+  return { lead: { name: lead.name, agent: lead.agent, model: lead.model, effort: lead.effort, role: lead.role }, members: lead.members.map(strip), ...(lead.auditor ? { auditor: { name: lead.auditor.name, agent: lead.auditor.agent, model: lead.auditor.model, effort: lead.auditor.effort } } : {}) };
+}
+
+/**
+ * Changes you made to the team while it works (Conversation → /models): a different model or
+ * effort for someone. Read when each of their runs starts, so the next one already uses it.
+ */
+export function liveOverride(root, runId, node) {
+  let o = null;
+  try { o = readState(root).runs?.[runId]?.overrides?.[node.name] || null; } catch { /* the bus is best-effort */ }
+  return { model: o?.model || null, effort: o?.effort === undefined ? node.effort : o.effort || undefined };
 }
 
 /** Text org chart, for `headagent team --dry-run` and reports. With a theme T, in color for the terminal. */
@@ -163,6 +188,13 @@ function rosterText(lead, manifest) {
   }).join('\n');
 }
 
+// The bar every team works to: the best version of the thing, not the first one that works.
+export const QUALITY = {
+  plan: '- The bar is world-class, not "it works": plan what the best team in the world would ship. Cover the whole experience the goal touches, not only what it names: for something people use, that is the first run and onboarding, empty, loading and error states, accessibility, localization, performance and polish in every detail. Give every task acceptance criteria at that bar and say how the member proves them (build, tests, running it, screenshots). Nothing ships basic because nobody asked for more.',
+  member: 'The bar is world-class: do the best version of this task, the one a top product team would ship, not the minimal one that passes. Handle the edge cases, states and details that version needs, follow the skills that fit in full (read the SKILL.md and the files it points to), and prove it yourself by building, running and testing it. A command that prints nothing for two minutes is probably stuck: stop it and find out why instead of waiting. If something keeps you from that bar, say exactly what in your report; never report a shortcut as done.',
+  review: 'Judge against a world-class bar, not "it works". If any part is basic, unpolished, unverified, or misses what the best version would have (first run, empty, loading and error states, accessibility, the details), the verdict is CHANGES, with follow-up tasks that raise it.',
+};
+
 const PLAN_FORMAT = '```json\n{"tasks":[{"id":"t1","title":"Short imperative title","assignee":"<member name>","mode":"write","dependsOn":[],"prompt":"Complete, self-contained instructions with acceptance criteria and the files involved"}]}\n```';
 const PLAN_FORMAT_MODELS = '```json\n{"tasks":[{"id":"t1","title":"Short imperative title","assignee":"<member name>","model":"<one of that member\'s models, or leave it out>","mode":"write","dependsOn":[],"prompt":"Complete, self-contained instructions with acceptance criteria and the files involved"}]}\n```';
 
@@ -173,7 +205,49 @@ export function projectMemory(root) {
 
 const memoryBlock = (memory) => (memory ? `<project-memory>\nFacts learned about this repository in earlier work (from .headagent/memory.md):\n${memory}\n</project-memory>` : '');
 
-export function planPrompt({ goal, lead, manifest, iso, skills = '', memory = '' }) {
+/** What members decided in this run that the others build on: kept in the run, across turns. */
+const NOTES_KEPT = 60;
+/** The brief is what everyone works from, and tasks point to its sections: keep it whole. The cap is only against a runaway answer. */
+const BRIEF_MAX = 60_000;
+export const teamNotesText = (rec) => (rec?.teamNotes || []).map((n) => `- ${n.by}${n.task ? ` (${n.task})` : ''}: ${n.text}`).join('\n');
+const notesBlock = (notes) => (notes ? `<team-memory>\nWhat the team has decided and found out so far, by whom, oldest first. Build on it; where two notes disagree the later one holds. If you must go against one, say so in your report:\n${notes}\n</team-memory>` : '');
+
+/** Take the <team-notes> out of a member's report: { report, notes }. */
+export function splitNotes(text) {
+  const notes = [];
+  const report = String(text || '').replace(/<team-notes>([\s\S]*?)<\/team-notes>/gi, (_, body) => {
+    for (const l of body.split('\n')) {
+      const s = l.replace(/^\s*(?:[-*•]|\d+[.)])\s*/, '').trim();
+      if (s && !/^none\.?$/i.test(s)) notes.push(truncate(s, 400));
+    }
+    return '';
+  }).replace(/\n{3,}/g, '\n\n').trim();
+  return { report, notes: notes.slice(0, 10) };
+}
+
+/** Put a member's notes into the team's memory, where everyone who starts after it finds them. */
+function shareNotes(root, runId, node, t, notes) {
+  const fresh = [];
+  updateRun(root, runId, (r) => {
+    const all = r.teamNotes || [];
+    for (const text of notes.map((n) => redact(n))) {
+      if (all.some((x) => x.text === text)) continue;
+      const note = { by: node.name, task: t.busId, text };
+      all.push(note); fresh.push(note);
+    }
+    r.teamNotes = all.slice(-NOTES_KEPT);
+  });
+  if (fresh.length) send(root, { from: node.name, to: '*', kind: 'status', text: `For the team: ${fresh.map((n) => n.text).join(' · ')}`, data: { run: runId, task: t.busId, notes: fresh.length } });
+}
+
+/** Everyone who does the work runs on one CLI: splitting then buys no other skill, only parallel time. */
+export const oneCli = (lead) => {
+  const workers = lead.members.filter((m) => m.agent !== 'screen');
+  return workers.length > 0 && !workers.some((m) => m.members?.length) && new Set(workers.map((m) => m.agent)).size === 1;
+};
+
+export function planPrompt({ goal, lead, manifest, iso, skills = '', memory = '', notes = '' }) {
+  const many = lead.members.filter((m) => m.agent !== 'screen').length > 1;
   const multi = lead.members.some((m) => m.models?.length > 1);
   return [
     `You are ${lead.name}, the LEAD of a team of AI coding agents coordinated by headagent.`,
@@ -184,23 +258,46 @@ export function planPrompt({ goal, lead, manifest, iso, skills = '', memory = ''
     rosterText(lead, manifest),
     '',
     ...(memory ? [memoryBlock(memory), ''] : []),
+    ...(notes ? [notesBlock(notes), ''] : []),
     'Study the repository (read-only — do not modify files) and split the goal into tasks for your team.',
     SHELL_HINT,
     'If the goal comes with a <brief> agreed with the human, it is binding: every acceptance criterion in it must be met.',
-    '- Assign each task to the best-suited member by name. Play to their strengths and models; spread the work.',
-    '- Every task must be self-contained: a member sees only its own prompt, the results of the tasks it depends on, and the repo.',
+    ...(many ? [
+      '- The human gave you this team to be used: orchestrate it. Give each member a different JOB on the goal, not a slice of the same job. A role in the roster is that member\'s job; to a member without one, give one. Jobs that make a result better:',
+      '  1. Direction (read, first): studies the goal, the repo and the skills that fit, and settles what everyone follows: for an interface the look, type, color, motion, copy and every screen and state; for code the architecture, interfaces and data.',
+      '  2. Making (write): one member makes the piece people see or call as a whole, from start to finish, so it feels made by one hand. Never cut one piece into screens or layers for different members. This goes to the strongest model.',
+      '  3. Independent parts (write): work with a clear boundary (data and storage, an integration, a widget, tests of logic, docs) goes to other members at the same time. Fix the interface between parts in every prompt that touches it.',
+      '  4. Fresh eyes (read, after the making): members who did not make it try to break it and judge it as the person who asked would: one runs it and uses every flow and state, another looks at screenshots and says what is weak. They report concrete problems.',
+      '  5. Finishing (write, after fresh eyes): the maker, who remembers the work, fixes what they found.',
+      '- Use as many of these jobs as the goal can fill, and more than one member per job where that helps. Do not invent work: for a small goal use fewer, and say in the rationale who sits out and why.',
+      ...(oneCli(lead) ? [] : ['- The members come from different vendors: play to their strengths and models, and let fresh eyes be from another vendor than the maker.']),
+    ] : oneCli(lead) ? [
+      '- You have one member: give it the whole coherent piece from start to finish (interface, logic and tests together). One task is a perfectly good plan; more needs a reason, which you give in the rationale.',
+    ] : ['- Assign each task to the best-suited member by name. Play to their strengths and models.']),
+    '- Every task must be self-contained: a member sees its own prompt, the human\'s request, the team\'s shared memory (what others decided), the full results of the tasks it depends on, its own earlier work in this conversation, and the repo. Give work that builds on a task to the member who did that task.',
     iso
       ? '- Use dependsOn for ordering. Independent tasks run in parallel, writers too: each writer works in its own git worktree and its changes are merged back when it finishes. Give parallel write tasks different files; if one task needs another\'s changes, make it depend on it.'
       : '- Use dependsOn for ordering. Independent tasks run in parallel; tasks that edit files run one at a time.',
+    '- A member works on one of its tasks at a time, unless its line says it takes several at once: then give it as many independent tasks as it can take, and they run side by side.',
     '- mode is "read" for research/review/verification (the member may run tests but not edit files) and "write" for changes. Read-only members only get read tasks.',
-    '- Prefer 2–6 tasks. Do not add a final review task — you review everything at the end yourself.',
+    many ? '- You review everything at the end yourself: a check by fresh eyes is only worth a task when a later task can still fix what it finds.' : '- Do not add a final review task: you review everything at the end yourself.',
+    QUALITY.plan,
+    timePolicy(),
     ...(lead.members.some((m) => m.agent === 'screen') ? ['- The screen agent works on this machine\'s one screen, one task at a time, after the code it checks is written (dependsOn). Its prompt must say what to open (a URL, an app), how to start it if it is not running, what to do and what to verify; it reports what it saw.'] : []),
     ...(multi ? ['- Some members can run on several models. For their tasks, set "model" to the one that fits the work: a stronger model for hard or risky changes, a cheaper or faster one for simple, mechanical work. Leave it out to use the member\'s default.'] : []),
-    ...(skills ? ['', 'Skills in this repository (each a SKILL.md the members can read). When a task fits one, say in its prompt which skill to follow. A skill marked "for" some agents is only for members on those agents:', skills] : []),
+    ...(skills ? ['', 'Skills the members can use (each a SKILL.md; Claude Code members open them with their Skill tool, the others read the file). For every task, name in its prompt each skill that fits and tell the member to follow it in full. A skill marked "for" some agents is only for members on those agents:', skills] : []),
     '',
     'Reply with a short rationale, then exactly one JSON block in this format:',
     multi ? PLAN_FORMAT_MODELS : PLAN_FORMAT,
   ].join('\n');
+}
+
+/** What the lead may tell members about time: the real limits, so it never invents tighter ones. */
+export function timePolicy() {
+  const idle = Math.max(1, Math.round(IDLE_TIMEOUT_MS() / 60_000));
+  const hard = HARD_TIMEOUT_MS() / 3600_000;
+  const h = hard >= 1 ? `${+hard.toFixed(1)} hours` : `${Math.round(hard * 60)} minutes`;
+  return `- Time: a member is stopped only after ${idle} minutes with no output at all, or after ${h} in total. Long builds, full test runs and reading skills in full are fine. Never write tighter time limits, "skim only" or "skip the full tests" into a prompt to save time; ask for work done to the standard the goal needs.`;
 }
 
 /** Pull the task plan out of the lead's answer and make it valid for this roster. */
@@ -281,16 +378,23 @@ function breakCycles(tasks) {
   tasks.forEach((t) => { if (!state[t.key]) visit(t); });
 }
 
-function memberPrompt({ task, node, lead, depResults, messages, isolated, skills, memory }) {
+function memberPrompt({ task, node, lead, depResults, messages, isolated, skills, memory, resumed = false, earlier = '', buildGate = false, request = '', notes = '' }) {
   const team = lead.members.filter((m) => m.name !== node.name).map((m) => `${m.name} (${m.agent}${m.model ? ` · ${m.model}` : ''})`).join(', ');
   const context = [
+    request && `What the human asked the team for, in their own words. Your task is your part of it; this says what it is all for:\n<request>\n${request}\n</request>`,
+    notesBlock(notes),
+    resumed && 'This is your next task in the same run: you continue the session of your earlier work, so build on what you know and decided there. Teammates may have changed files since; read a file again before you edit it.',
+    earlier && `Your own earlier tasks in this run (you did these; stay consistent with them):\n\n${earlier}`,
     depResults && `Results from the tasks yours depends on:\n\n${depResults}`,
     messages && `Messages for you on the team bus:\n\n${messages}`,
     `Team: lead ${lead.name} (${lead.agent}${lead.model ? ` · ${lead.model}` : ''}); teammates: ${team || 'none'}.`,
-    skills && `Skills in this repository you can use (read a SKILL.md before you follow it):\n${skills}`,
+    QUALITY.member,
+    skills && `Skills you can use. Follow the ones your task names in full, and any other that fits:\n${skills}`,
     memoryBlock(memory),
+    buildGate && 'When you finish, headagent builds the Xcode project where you worked. The task only counts as done if it builds, so leave it building.',
     isolated && 'You work in your own git worktree (a private copy of the repository as it is now). Edit files and run tests there as usual. Do not commit, branch or push: when you finish, headagent merges your changes into the main working tree.',
     'If the headagent MCP tools are available to you: use headagent_claim_files before editing files (another member may be working in parallel), headagent_send to tell a teammate something they need, and headagent_inbox to read replies.',
+    'The team shares one memory. Before your final report, put what the others must know to fit your work inside these tags, one short line each: decisions (with the exact values, names, interfaces), what you found out, what does not work and why. Not a summary of what you did. Write none if there is nothing:\n<team-notes>\n- …\n</team-notes>',
   ].filter(Boolean).join('\n\n');
   return delegatePrompt({
     task: `${task.title}\n\n${task.prompt}`,
@@ -302,7 +406,7 @@ function memberPrompt({ task, node, lead, depResults, messages, isolated, skills
   });
 }
 
-function reviewPrompt({ goal, lead, tasks, round, rounds, manifest, memory = '' }) {
+function reviewPrompt({ goal, lead, tasks, round, rounds, manifest, memory = '', notes = '' }) {
   const results = tasks.map((t) => `### ${t.key} — ${t.title} (${t.assignee}, ${t.status}${t.durationMs ? `, ${Math.round(t.durationMs / 1000)}s` : ''})\n\n${truncate(t.result || t.error || '(no output)', 3500)}`).join('\n\n');
   return [
     `You are ${lead.name}, the LEAD of this team. Round ${round} of your team's work is finished.`,
@@ -314,19 +418,21 @@ function reviewPrompt({ goal, lead, tasks, round, rounds, manifest, memory = '' 
     '',
     `<results>\n${results}\n</results>`,
     '',
+    ...(notes ? [notesBlock(notes), ''] : []),
     'Check the actual state of the repository (`git status`, `git diff`, read the changed files) and run the project\'s tests yourself. Do NOT modify files.',
     'The `.headagent/` folder is headagent\'s own (this conversation\'s notes, the project memory): it changes between turns by design, so leave it out of your review.',
     SHELL_HINT,
     'If the goal comes with a <brief> agreed with the human, it is binding: every acceptance criterion in it must be met.',
     'If a command fails only because of your own sandbox (EPERM or "operation not permitted" when spawning processes or opening sockets, a denied command), say so: that is a limit of where you run, not a defect in the code. Judge it from the code, the tests\' source and the other evidence, and do not ask for changes because of it alone.',
     'The FIRST line of your reply must be exactly `VERDICT: APPROVE` or `VERDICT: CHANGES`.',
+    QUALITY.review,
     'Then write a short summary for the human: what was done, by whom, and anything left open.',
     'After the summary, add two notes for later, each inside its tags written literally as shown (not as headings). They are kept apart from your summary:',
     '<recap>\nThe whole conversation so far, not only this round, for whoever continues it later (you in a new session, or a teammate on another machine): what the human asked and what was decided, why, what was tried or rejected, what is still open, and the files that matter. Short bullet points, at most 25 lines, no code blocks. Keep what still holds from your earlier recap.\n</recap>',
     '<remember>\nDurable facts about this repository that any future work needs, one per line: how to run the tests, a convention, a pitfall. Not about this change, and nothing already in the project memory. Usually none: then write none.\n</remember>',
     ...(memory ? [memoryBlock(memory)] : []),
     round <= rounds
-      ? `If CHANGES, end (after the notes) with one JSON block of follow-up tasks for your team in the same format as before:\n${PLAN_FORMAT}`
+      ? `If CHANGES, end (after the notes) with one JSON block of follow-up tasks for your team in the same format as before. Give each one to the member who did that part (it remembers the work), and keep what belongs together in one task:\n${PLAN_FORMAT}\n${timePolicy()}`
       : 'This was the last round: if anything is still wrong, list it clearly for the human instead.',
   ].join('\n');
 }
@@ -401,13 +507,13 @@ export function newRunId(goal) {
  * Everything lands in the same run (its tasks, report and dashboard); shipping afterwards ships
  * the whole change, or only the follow-up if the run was already shipped.
  */
-export async function followUpRun(root, { runId, feedback, timeoutMs, from = 'human', onEvent, rounds = 1, auditRounds = 1, via = null, budget = null, approvePlan = false, gates = null } = {}) {
+export async function followUpRun(root, { runId, feedback, timeoutMs, from = 'human', onEvent, rounds = 1, auditRounds = 1, via = null, budget = null, approvePlan = false, gates = null, access = null } = {}) {
   if (!feedback?.trim()) throw new Error('Say what should change.');
   const rec = continuable(root, runId);
   if (!rec || rec.kind !== 'team') throw new Error(`No team run ${runId}.`);
   if (!rec.ended) throw new Error('That run is still going: message the lead or send a task back from the dashboard instead.');
   if (!rec.team) throw new Error('That run is from an older headagent that did not record its team, so it cannot be continued. Start a new run.');
-  return runTeam(root, { goal: rec.goal, team: rec.team, rounds, auditRounds, timeoutMs, from, onEvent, runId, worktrees: rec.worktrees, brief: rec.brief, followUp: feedback.trim(), followUpVia: via, leadSession: rec.leadSession || null, budget, approvePlan, gates });
+  return runTeam(root, { goal: rec.goal, team: rec.team, rounds, auditRounds, timeoutMs, from, onEvent, runId, worktrees: rec.worktrees, brief: rec.brief, followUp: feedback.trim(), followUpVia: via, leadSession: rec.leadSession || null, budget, approvePlan, gates, access });
 }
 
 /** The tasks of one turn of a conversation: 0 is the goal, n is follow-up n (its audit rounds too). */
@@ -426,7 +532,7 @@ export function conversationDigest(root, rec) {
   // Task keys carry their turn: t1 (the goal), f2t1 (follow-up 2), f2a1t1 (its audit round).
   const tasksOf = (n) => turnTasks(rec, n);
   const out = [`Goal: ${truncate(rec.goal, 600)}`];
-  if (rec.brief) out.push(`\nBrief agreed with the human:\n${truncate(rec.brief, 2000)}`);
+  if (rec.brief) out.push(`\nBrief agreed with the human:\n${truncate(rec.brief, BRIEF_MAX)}`);
   // The recap as it is in the conversation file: the human may have edited it.
   const recap = conversationRecap(root, rec.id) || rec.recap;
   if (recap) out.push(`\nYour recap of the conversation, from the end of the last turn (${conversationRel(rec.id)}; the human may have edited it):\n${truncate(recap, 3000)}`);
@@ -512,7 +618,7 @@ export function recoverRun(root, runId) {
   return isStale(rec) ? closeRun(root, runId, { reason: 'headagent stopped before the team finished (the app or terminal running it was closed, or it crashed)' }) : rec || null;
 }
 
-async function teamTurn(root, { goal, team, rounds = 1, auditRounds = 1, timeoutMs, from = 'human', onEvent, runId = newRunId(goal), worktrees = false, brief = null, briefQa = [], briefUsage = null, followUp = null, followUpVia = null, leadSession = null, budget = null, approvePlan = false, gates = null } = {}) {
+async function teamTurn(root, { goal, team, rounds = 1, auditRounds = 1, timeoutMs, from = 'human', onEvent, runId = newRunId(goal), worktrees = false, brief = null, briefQa = [], briefUsage = null, followUp = null, followUpVia = null, leadSession = null, budget = null, approvePlan = false, gates = null, access = null } = {}) {
   if (!goal?.trim()) throw new Error('A team needs a goal.');
   const manifest = manifestOf(root);
   const lead = team || resolveTeam(root);
@@ -552,19 +658,39 @@ async function teamTurn(root, { goal, team, rounds = 1, auditRounds = 1, timeout
       if (r.shipped) { r.shippedBefore = [...(r.shippedBefore || []), r.shipped]; r.shipped = null; }
       Object.assign(r, { status: 'planning', ended: null, round: 1, rounds: rounds + 1, baseSnapshot, endSnapshot: null, owner: ownerNow(), leadInbox: null });
       if (Number(budget) > 0) r.budgetUsd = Number(budget); // a follow-up may raise the cap
-      if (gates) r.gates = gateList(gates);
+      if (gates) { r.gates = gateList(gates); r.autoGates = false; }
+      else if (r.autoGates === undefined) r.autoGates = !r.gates?.length && manifest.gates === undefined; // a run from before automatic gates
+      if (access) r.access = normAccess(access);
       r.approvePlan = Boolean(approvePlan);
       r.planApproval = null;
       if (r.audit) r.audit = { status: 'pending', round: 0 };
       for (const n of Object.values(r.nodes || {})) { n.status = 'idle'; n.task = null; }
+      // The team may have changed since the last turn (Conversation → /models): someone added gets
+      // a place on the dashboard, and a changed model or effort shows on everyone's line.
+      const fresh = teamNodes(lead, manifest);
+      r.nodes = r.nodes || {};
+      for (const [name, n] of Object.entries(fresh.nodes)) {
+        if (!r.nodes[name]) r.nodes[name] = n;
+        else Object.assign(r.nodes[name], { agent: n.agent, model: n.model, models: n.models, label: n.label, depth: n.depth, parent: n.parent, last: n.last, prefix: n.prefix });
+      }
+      // Someone taken off the team keeps their line (and cost) below the others if they did any
+      // work; someone who never did is gone.
+      const worked = (name) => (r.tasks || []).some((t) => t.assignee === name) || r.nodes[name]?.costUsd > 0 || r.nodes[name]?.tokens > 0;
+      for (const name of Object.keys(r.nodes)) {
+        if (fresh.nodes[name]) { delete r.nodes[name].left; continue; }
+        if (worked(name)) r.nodes[name].left = true; else delete r.nodes[name];
+      }
+      r.order = [...fresh.order, ...(r.order || []).filter((name) => !fresh.nodes[name] && r.nodes[name])];
+      r.team = lead;
+      r.overrides = null; // the team itself carries the changes now
     });
   } else updateRun(root, runId, (r) => {
     Object.assign(r, {
-      kind: 'team', goal, status: 'planning', started: nowIso(), ended: null, round: 1, rounds: rounds + 1, costUsd: 0, from, budgetUsd: Number(budget) > 0 ? Number(budget) : null, gates: gateList(gates ?? manifest.gates), approvePlan: Boolean(approvePlan), planApproval: null,
+      kind: 'team', goal, status: 'planning', started: nowIso(), ended: null, round: 1, rounds: rounds + 1, costUsd: 0, from, budgetUsd: Number(budget) > 0 ? Number(budget) : null, gates: gateList(gates ?? manifest.gates), autoGates: gates == null && manifest.gates === undefined, approvePlan: Boolean(approvePlan), planApproval: null, access: access ? normAccess(access) : 'safe', // nobody may be watching unless the caller says so
       ...teamNodes(lead, manifest),
       audit: lead.auditor ? { status: 'pending', round: 0 } : null,
       tasks: [],
-      brief: brief ? truncate(brief, 8000) : null,
+      brief: brief ? truncate(brief, BRIEF_MAX) : null,
       baseSnapshot,
       team: lead,
       leadSession: leadSession || null,
@@ -679,7 +805,7 @@ async function teamTurn(root, { goal, team, rounds = 1, auditRounds = 1, timeout
 }
 
 /** The dashboard rows of a team: { nodes, order }. */
-function teamNodes(lead, manifest) {
+export function teamNodes(lead, manifest) {
   const flat = flattenTeam(lead);
   return {
     nodes: Object.fromEntries([
@@ -724,7 +850,7 @@ export function adoptConversation(root, id, { from = null } = {}) {
       ...teamNodes(team, manifest),
       audit: team.auditor ? { status: 'pending', round: 0 } : null,
       tasks: [], followUps: c.meta.followUps || [], team, leadSession: null,
-      review: c.review, leadVerdict: verdictOf(c.review), recap: c.recap,
+      review: c.review, leadVerdict: verdictOf(c.review), recap: c.recap, teamNotes: c.teamNotes,
       baseSnapshot: null, endSnapshot: null, adopted: nowIso(), conversationFile: conversationRel(id),
       // An older run of this machine (its record from its timeline): keep what the team did in it.
       ...(from?.id === id ? { tasks: from.tasks || [], turnResults: from.turnResults || [], costUsd: from.costUsd || 0, started: from.started || c.meta.started || nowIso() } : {}),
@@ -768,7 +894,7 @@ async function runAudit(root, { goal, lead, tasks, review, manifest, runId, emit
   const sink = logSink(root, runId, `${a.name}-audit-${round}`);
   setNode(root, runId, a.name, { log: sink.name });
   const r = await steerableRun(root, { runId, node: a, sink, emit }, auditPrompt({ goal, lead, tasks, review, manifest, auditor: a }), {
-    cwd: root, mode: 'check', timeoutMs, manifest, from: 'headagent', model: a.model, name: a.name,
+    cwd: root, mode: 'check', timeoutMs, manifest, from: 'headagent', model: liveOverride(root, runId, a).model || a.model, effort: liveOverride(root, runId, a).effort, name: a.name,
   });
   if (r.requeued) {
     // A revise steer reached the auditor: there is no task to re-queue, so treat the audit as failed.
@@ -813,8 +939,26 @@ const STEER_POLL_MS = () => Number(process.env.HEADAGENT_STEER_POLL_MS || 500);
  * task, or the auditor. Each steer writes a marker into the agent's log, is recorded on the task
  * (t.steers) or the node, and is acknowledged on the bus.
  */
+// What each agent is told about the run's access (only what is true for its CLI).
+const ACCESS_NOTE = {
+  ask: '\n\nPermissions in this run: when you need something your permissions do not cover (another command, an app such as Safari, a web page), just do it: headagent asks the human, who may allow it. If the answer is no, carry on without it and do not try another way.',
+  full: '\n\nThe human gave this run full access: you may run any command and use any app, tool or website the task needs, without asking.',
+};
+
 async function steerableRun(root, { runId, node, sink, emit, task, sync, watch }, prompt, opts) {
   const nextSteers = watch || steerWatch(root, runId, node.name);
+  // The run's access, now (it can change while the team works): full access lets writers do
+  // anything; Claude Code asks the human through headagent's gate for what its mode does not cover.
+  const access = normAccess(readState(root).runs?.[runId]?.access);
+  const mode = modeFor(access, opts.mode);
+  const asks = node.agent === 'claude' && mode !== 'yolo' && access !== 'safe';
+  const note = !opts.resume && (mode === 'yolo' || asks) ? ACCESS_NOTE[access] || '' : '';
+  opts = {
+    ...opts, mode,
+    ...(node.agent === 'claude' ? { skills: claudePluginSkills(root) } : {}),
+    ...(node.agent === 'claude' && mode !== 'yolo' ? { approvals: { runId, node: node.name, task: task?.busId || null, waiting: () => pendingAsks(readState(root).runs?.[runId]).some((a) => a.node === node.name) } } : {}),
+  };
+  prompt += note;
   return runSteerable(node.agent, prompt, { ...opts, onOutput: sink.write }, {
     nextSteers,
     pollMs: STEER_POLL_MS(),
@@ -900,7 +1044,7 @@ export function gateList(g) {
 const GATE_RETRIES = () => Math.max(0, Number(process.env.HEADAGENT_GATE_RETRIES ?? 1));
 
 /** Run one gate command in a folder: { ok, code, output } with the end of its output. */
-export function runGate(cmd, cwd, { timeoutMs = 10 * 60_000 } = {}) {
+export function runGate(cmd, cwd, { timeoutMs = Number(process.env.HEADAGENT_GATE_TIMEOUT_MS || 60 * 60_000) } = {}) {
   return new Promise((resolve) => {
     let out = '';
     let child;
@@ -918,9 +1062,43 @@ export function runGate(cmd, cwd, { timeoutMs = 10 * 60_000 } = {}) {
 async function runGates(gates, cwd) {
   for (const cmd of gates) {
     const r = await runGate(cmd, cwd);
-    if (!r.ok) return { ok: false, cmd, code: r.code, output: truncate(r.output.split('\n').slice(-40).join('\n'), 3000) };
+    if (!r.ok) return { ok: false, cmd, code: r.code, output: gateOutput(r.output) };
   }
   return { ok: true };
+}
+
+/** What a member needs of a failed gate: the compiler's error lines (they may be far up), then the end. */
+export function gateOutput(text) {
+  const lines = text.split('\n').map((l) => (l.length > 400 ? `${l.slice(0, 397)}…` : l)); // compiler command lines run to pages
+  const errors = [...new Set(lines.filter((l) => /\berror:/.test(l)))].slice(0, 20);
+  return truncate([...errors, ...(errors.length ? ['', 'End of the output:'] : []), ...lines.slice(-40)].join('\n'), 4000);
+}
+
+/**
+ * The session a member's next task continues, so it remembers its earlier work in this run. Only
+ * from the same folder (CLIs keep sessions per folder, so not from or in a worktree) and the same
+ * CLI, and never for a member that takes tasks side by side (two tasks cannot share a session).
+ */
+function memberSession(root, runId, node, manifest, isolated) {
+  if (isolated || (node.parallel || 1) > 1 || process.env.HEADAGENT_MEMBER_SESSIONS === '0') return undefined;
+  const w = readState(root).runs?.[runId]?.nodes?.[node.name]?.work;
+  if (!w?.session || w.agent !== node.agent || w.cwd !== root) return undefined;
+  try { return getRunner(node.agent, manifest).resumable ? w.session : undefined; } catch { return undefined; }
+}
+
+/** The human's words for this turn, for every member: the goal, its brief, and the latest follow-up. */
+function requestText(rec) {
+  const last = rec.followUps?.at(-1)?.text;
+  return [truncate(rec.goal || '', 4000), rec.brief && `Brief agreed with them:\n${truncate(rec.brief, BRIEF_MAX)}`, last && `They then asked for this, which is what the team works on now:\n${truncate(last, 3000)}`].filter(Boolean).join('\n\n');
+}
+
+/** A failure that comes from the session, not the task: it would fail every task that continues it. */
+const deadSession = (r) => /start a new session|prompt is too long|context (?:window|length)/i.test(`${r.error || ''}\n${String(r.output || '').slice(0, 600)}`);
+
+/** A member's finished tasks in this run, for one that cannot continue its session. */
+function earlierWork(root, runId, node, busId) {
+  return (readState(root).runs?.[runId]?.tasks || []).filter((x) => x.assignee === node.name && x.id !== busId && x.status === 'done' && x.result)
+    .slice(-4).map((x) => `### ${x.id} ${x.title}\n${truncate(x.result, 1500)}`).join('\n\n');
 }
 
 function setNode(root, runId, name, patch, usage) {
@@ -967,7 +1145,8 @@ async function leadLoop(root, { goal, lead, rounds, timeoutMs, manifest, runId, 
     setNode(root, runId, lead.name, { status, task, log: sink.name });
     if (top) updateRun(root, runId, (r) => { r.status = status; });
     emit({ type: 'lead', lead: lead.name, status });
-    const opts = { cwd: root, mode, timeoutMs, manifest, from: 'headagent', model: lead.model, name: lead.name };
+    const live = liveOverride(root, runId, lead);
+    const opts = { cwd: root, mode, timeoutMs, manifest, from: 'headagent', model: live.model || lead.model, effort: live.effort, name: lead.name };
     // One session for the lead: plan, review, follow-ups and chats continue the same conversation.
     const resume = resumable && thread.session ? thread.session : undefined;
     // Without its session (a CLI that cannot resume, or none yet), a lead continuing a conversation
@@ -996,8 +1175,10 @@ async function leadLoop(root, { goal, lead, rounds, timeoutMs, manifest, runId, 
     return r;
   };
 
+  const notesNow = () => teamNotesText(readState(root).runs?.[runId]);
+
   // 1. plan
-  const planned = await runLead('planning', 'splitting the goal into tasks', planPrompt({ goal, lead, manifest, iso, skills: skillsIndex(root), memory: projectMemory(root) }));
+  const planned = await runLead('planning', 'splitting the goal into tasks', planPrompt({ goal, lead, manifest, iso, skills: skillsIndex(root), memory: projectMemory(root), notes: notesNow() }));
   if (planned.requeued) return { requeued: true, status: 'requeued', tasks: [], review: planned.output || '', plan: null, steers: planned.steers, requeuedSeqs: planned.requeuedSeqs };
   if (!planned.ok) return { status: 'failed', tasks: [], review: `Lead ${lead.name} failed to plan: ${planned.error}`, plan: null };
   const toPlan = (output) => {
@@ -1023,7 +1204,7 @@ async function leadLoop(root, { goal, lead, rounds, timeoutMs, manifest, runId, 
         const why = answer.status === 'cancelled' ? `The plan was not approved${answer.text ? `: ${answer.text}` : ''}. Nothing was run.` : 'The plan was changed five times without being approved. Nothing was run.';
         return { status: 'cancelled', tasks: [], review: why, plan };
       }
-      const re = await runLead('planning', 'revising the plan', `${planPrompt({ goal, lead, manifest, iso, skills: skillsIndex(root), memory: projectMemory(root) })}\n\n<your-previous-plan>\n${planText(plan)}\n</your-previous-plan>\n\nThe human reviewed that plan before anything ran and asked for this change:\n<plan-change>\n${answer.text}\n</plan-change>\n\nWrite the whole plan again with the change, in the same JSON format.`);
+      const re = await runLead('planning', 'revising the plan', `${planPrompt({ goal, lead, manifest, iso, skills: skillsIndex(root), memory: projectMemory(root), notes: notesNow() })}\n\n<your-previous-plan>\n${planText(plan)}\n</your-previous-plan>\n\nThe human reviewed that plan before anything ran and asked for this change:\n<plan-change>\n${answer.text}\n</plan-change>\n\nWrite the whole plan again with the change, in the same JSON format.`);
       if (re.requeued) return { requeued: true, status: 'requeued', tasks: [], review: re.output || '', plan: null, steers: re.steers, requeuedSeqs: re.requeuedSeqs };
       if (!re.ok) return { status: 'failed', tasks: [], review: `Lead ${lead.name} failed to revise the plan: ${re.error}`, plan };
       plan = toPlan(re.output);
@@ -1042,7 +1223,7 @@ async function leadLoop(root, { goal, lead, rounds, timeoutMs, manifest, runId, 
     const tasks = await execute(root, { tasks: plan, lead, timeoutMs, manifest, runId, emit, rounds, depth, iso });
     all.push(...tasks);
     // 3. review
-    const rv = await runLead('reviewing', `reviewing round ${round}`, reviewPrompt({ goal, lead, tasks: all, round, rounds, manifest, memory: projectMemory(root) }), 'check');
+    const rv = await runLead('reviewing', `reviewing round ${round}`, reviewPrompt({ goal, lead, tasks: all, round, rounds, manifest, memory: projectMemory(root), notes: notesNow() }), 'check');
     if (rv.requeued) return { requeued: true, status: 'requeued', tasks: all, review: '', plan, steers: rv.steers, requeuedSeqs: rv.requeuedSeqs };
     if (!rv.ok) { review = `Lead review failed: ${rv.error}`; status = 'failed'; break; }
     const notes = splitReview(rv.output);
@@ -1063,7 +1244,8 @@ async function leadLoop(root, { goal, lead, rounds, timeoutMs, manifest, runId, 
 }
 
 /**
- * Run a plan's tasks: parallel when independent, one task per member at a time. Writers run one
+ * Run a plan's tasks: parallel when independent, one task per member at a time (or `parallel` of
+ * them, for a member that has it). Writers run one
  * at a time, unless worktrees are on: then each leaf writer gets its own worktree and writers run
  * in parallel. A sub-team's write task still works in the main tree, so it runs alone.
  */
@@ -1128,7 +1310,9 @@ async function execute(root, { tasks: plan, lead, timeoutMs, manifest, runId, em
     return t;
   };
   const running = new Map();
-  const busy = new Set();
+  // Tasks each member works on now; a member takes up to `parallel` of them at once (default one).
+  const busy = new Map();
+  const free = (name) => (busy.get(name) || 0) < (lead.members.find((m) => m.name === name)?.parallel || 1);
   let reviseOffset = logOffset(root);
   for (;;) {
     // A revise steer for a task that is not running (waiting/done/failed) re-queues it.
@@ -1166,18 +1350,18 @@ async function execute(root, { tasks: plan, lead, timeoutMs, manifest, runId, em
     const kindOf = (t) => (t.mode === 'read' ? 'read' : iso && !lead.members.find((m) => m.name === t.assignee)?.members.length ? 'isolated' : 'main');
     const active = [...running.keys()].map((k) => kindOf(byKey[k]));
     for (const t of tasks) {
-      if (t.status !== 'waiting' || busy.has(t.assignee)) continue;
+      if (t.status !== 'waiting' || !free(t.assignee)) continue;
       if (!t.dependsOn.every((d) => byKey[d].status === 'done')) continue;
       const kind = kindOf(t);
       if (kind === 'main' && active.some((k) => k !== 'read')) continue; // a main-tree writer runs alone
       if (kind === 'isolated' && active.includes('main')) continue;
       active.push(kind);
       t.isolated = kind === 'isolated';
-      busy.add(t.assignee);
+      busy.set(t.assignee, (busy.get(t.assignee) || 0) + 1);
       t.status = 'running';
       t.startedAt = nowIso();
       const p = runTask(root, { t, byKey, lead, timeoutMs, manifest, runId, emit, rounds, depth, sync: syncTasks, iso, requeueTask })
-        .finally(() => { running.delete(t.key); busy.delete(t.assignee); syncTasks(); });
+        .finally(() => { running.delete(t.key); busy.set(t.assignee, Math.max(0, (busy.get(t.assignee) || 1) - 1)); syncTasks(); });
       running.set(t.key, p);
     }
     syncTasks();
@@ -1189,12 +1373,14 @@ async function execute(root, { tasks: plan, lead, timeoutMs, manifest, runId, em
 
 async function runTask(root, { t, byKey, lead, timeoutMs, manifest, runId, emit, rounds, depth, sync, iso = false, requeueTask }) {
   const node = lead.members.find((m) => m.name === t.assignee);
-  // A member with several models runs this task on the one the lead picked for it.
-  const model = t.model || node.model;
+  // A member with several models runs this task on the one the lead picked for it, unless you
+  // changed its model while the team works.
+  const live = liveOverride(root, runId, node);
+  const model = live.model || t.model || node.model;
   try { claimTask(root, node.name, t.busId); } catch { /* already claimed */ }
   setNode(root, runId, node.name, { status: 'working', task: `${t.busId} ${t.title}`, ...(node.models ? { model, label: describeNode({ agent: node.agent, model }, manifest) } : {}) });
   emit({ type: 'task', phase: 'start', task: t, member: node.name });
-  const depResults = t.dependsOn.map((d) => byKey[d]).map((d) => `### ${d.busId} ${d.title} (by ${d.assignee})\n${truncate(d.result || '', 4000)}`).join('\n\n');
+  const depResults = t.dependsOn.map((d) => byKey[d]).map((d) => `### ${d.busId} ${d.title} (by ${d.assignee})\n${truncate(d.result || '', 12_000)}`).join('\n\n');
   const msgs = inbox(root, node.name, { peek: true }).filter((m) => m.kind === 'message').slice(-5)
     .map((m) => `${m.from}: ${truncate(m.text, 800)}`).join('\n');
 
@@ -1226,10 +1412,22 @@ async function runTask(root, { t, byKey, lead, timeoutMs, manifest, runId, emit,
     sync?.();
     // Steering: a 'steer' message for this member stops its CLI and resumes the same session with it
     // (same log, same worktree, usage adds up); t.steers records each one for the dashboard.
-    const r = await steerableRun(root, { runId, node, sink, emit, task: t, sync }, memberPrompt({ task: t, node: { ...node, model }, lead, depResults, messages: msgs, isolated: Boolean(wt), skills: skillsIndex(root, node.agent), memory: projectMemory(root) }), {
-      // A read task may still run the tests to verify (check mode), but never edits.
-      cwd: wt ? wt.path : root, busRoot: root, mode: t.mode === 'read' ? 'check' : t.mode, timeoutMs, manifest, from: lead.name, model, name: node.name,
-    });
+    const where = wt ? wt.path : root;
+    const rec = readState(root).runs?.[runId] || {};
+    const auto = t.mode === 'write' && Boolean(rec.autoGates) && !rec.gates?.length;
+    const buildGate = auto && Boolean(await xcodeGate(where).catch(() => null));
+    const promptFor = (resumed) => memberPrompt({ task: t, node: { ...node, model }, lead, depResults, messages: msgs, isolated: Boolean(wt), skills: skillsIndex(root, node.agent), memory: projectMemory(root), buildGate, request: requestText(rec), notes: teamNotesText(readState(root).runs?.[runId]), resumed, earlier: resumed ? '' : earlierWork(root, runId, node, t.busId) });
+    // A read task may still run the tests to verify (check mode), but never edits.
+    const opts = { cwd: where, busRoot: root, mode: t.mode === 'read' ? 'check' : t.mode, timeoutMs, manifest, from: lead.name, model, effort: live.effort, name: node.name };
+    const prior = memberSession(root, runId, node, manifest, Boolean(wt));
+    let r = await steerableRun(root, { runId, node, sink, emit, task: t, sync }, promptFor(Boolean(prior)), { ...opts, resume: prior });
+    // Its session is gone (expired, another machine) so it never started, or the session itself
+    // cannot go on (full, or the model asks for a new one): start fresh. A task that did work and
+    // then failed for another reason is not run twice.
+    const neverStarted = !r.usage?.outputTokens && (r.durationMs || 0) < 60_000;
+    if (prior && !r.ok && !r.stopped && !r.requeued && (neverStarted || deadSession(r))) {
+      r = await steerableRun(root, { runId, node, sink, emit, task: t, sync }, promptFor(false), opts);
+    }
     if (r.requeued) {
       // The human asked for a revision: drop the worktree, release the files and put the task back.
       if (wt) { try { removeWorktree(root, wt); } catch { /* ignore */ } }
@@ -1238,13 +1436,27 @@ async function runTask(root, { t, byKey, lead, timeoutMs, manifest, runId, emit,
       return requeueTask(t, `The human asked for a revision of this task:\n${notes}`, r.requeuedSeqs);
     }
     ({ ok, output, error, usage } = r);
-    if (r.session) t.session = r.session; // so you can talk to it about this task afterwards
+    // Stopped at a refused command (a build tool, the web) without doing the job: that is not done.
+    const refused = stoppedAtRefusal(r);
+    if (refused) {
+      ok = false;
+      error = `stopped at a refused command: ${refused}. Give the run more access (Conversation → /models → What agents may do), then continue.`;
+      send(root, { from: 'headagent', to: lead.name, kind: 'message', text: `${t.busId} is blocked: ${node.name} was refused ${refused} and stopped. The human can give the run more access with /models.`, data: { run: runId, task: t.busId, blocked: true } });
+    }
+    if (r.session) t.session = r.session; // for its next task, and so you can talk to it about this task afterwards
     // Quality gates: a write task is done only when the gate commands pass where it worked. On a
     // failure the member gets the output and fixes it (in its session where the CLI can resume).
-    const gates = t.mode === 'write' ? readState(root).runs?.[runId]?.gates || [] : [];
-    const where = wt ? wt.path : root;
+    let gates = t.mode === 'write' ? rec.gates || [] : [];
+    if (ok && auto) { const cmd = await xcodeGate(where).catch(() => null); gates = cmd ? [cmd] : []; }
     for (let attempt = 0; ok && gates.length; attempt++) {
       const g = await runGates(gates, where);
+      if (!g.ok && auto && !isBuildFailure(g)) {
+        // Not the code: this machine could not build at all. Say so, and let the work stand.
+        t.gate = { ok: null, cmd: g.cmd, attempts: attempt + 1 };
+        output = `${output || ''}\n\n[headagent] The Xcode build check could not run here (exit ${g.code ?? 'none'}), so this work is NOT proven to build:\n${truncate(g.output, 800)}`;
+        send(root, { from: 'headagent', to: '*', kind: 'status', text: `${t.busId}: the Xcode build check could not run on this machine (exit ${g.code ?? 'none'}): ${truncate(g.output, 300)}`, data: { run: runId, task: t.busId, gate: 'skip' } });
+        break;
+      }
       t.gate = g.ok ? { ok: true, attempts: attempt + 1 } : { ok: false, cmd: g.cmd, attempts: attempt + 1 };
       if (g.ok) {
         send(root, { from: 'headagent', to: '*', kind: 'status', text: `${t.busId} passed its gates (${gates.join(', ')}).`, data: { run: runId, task: t.busId, gate: 'pass' } });
@@ -1262,8 +1474,8 @@ async function runTask(root, { t, byKey, lead, timeoutMs, manifest, runId, emit,
       const runner = (() => { try { return getRunner(node.agent, manifest); } catch { return null; } })();
       const resume = runner?.resumable && t.session ? t.session : undefined;
       const fix = `${failure}\n\nFix the cause (not the gate), make sure \`${g.cmd}\` passes, then report again as before.`;
-      const again = await steerableRun(root, { runId, node, sink, emit, task: t, sync }, resume ? fix : `${memberPrompt({ task: t, node: { ...node, model }, lead, depResults, messages: msgs, isolated: Boolean(wt), skills: skillsIndex(root, node.agent), memory: projectMemory(root) })}\n\n${fix}`, {
-        cwd: where, busRoot: root, mode: t.mode, timeoutMs, manifest, from: lead.name, model, name: node.name, resume,
+      const again = await steerableRun(root, { runId, node, sink, emit, task: t, sync }, resume ? fix : `${promptFor(false)}\n\n${fix}`, {
+        cwd: where, busRoot: root, mode: t.mode, timeoutMs, manifest, from: lead.name, model, effort: live.effort, name: node.name, resume,
       });
       if (again.session) t.session = again.session;
       if (again.requeued) { ok = false; error = 'a revision was asked for while it fixed the gate; the lead hands it out again'; break; }
@@ -1278,11 +1490,17 @@ async function runTask(root, { t, byKey, lead, timeoutMs, manifest, runId, emit,
       } catch { /* the diff is a nicety */ }
     }
     if (wt) {
+      if (auto) removeGateBuild(wt.path);
       const merged = mergeWorktree(root, wt, { ok, runId, t });
       if (merged.note) output = `${output || ''}\n\n[headagent] ${merged.note}`;
       if (!merged.ok) { ok = false; error = merged.note; }
       t.merge = merged;
     }
+  }
+  if (!node.members.length && output) {
+    const said = splitNotes(output);
+    output = said.report || output.replace(/<\/?team-notes>/gi, '').trim();
+    if (said.notes.length) shareNotes(root, runId, node, t, said.notes);
   }
   t.durationMs = Date.now() - started;
   t.status = ok ? 'done' : 'failed';
@@ -1291,7 +1509,7 @@ async function runTask(root, { t, byKey, lead, timeoutMs, manifest, runId, emit,
   sync?.();
   try { releaseFiles(root, node.name); } catch { /* ignore */ }
   try { completeTask(root, node.name, t.busId, { result: t.result, failed: !ok }); } catch { /* ignore */ }
-  setNode(root, runId, node.name, { status: ok ? 'done' : 'failed', task: `${t.busId} ${t.title}`, ...(t.session ? { session: t.session } : {}) }, node.members.length ? null : (usage || { costUsd: 0 }));
+  setNode(root, runId, node.name, { status: ok ? 'done' : 'failed', task: `${t.busId} ${t.title}`, ...(t.session ? { session: t.session, work: ok && !t.isolated ? { session: t.session, agent: node.agent, cwd: root } : null } : {}) }, node.members.length ? null : (usage || { costUsd: 0 }));
   emit({ type: 'task', phase: 'end', task: t, member: node.name });
   return t;
 }
@@ -1419,7 +1637,7 @@ export async function talkTo(root, { runId, name, text, mode = 'read', timeoutMs
   mkdirSync(join(root, '.headagent', 'runs', runId), { recursive: true });
   appendFileSync(path, `${JSON.stringify({ who: 'you', text, at: nowIso(), mode })}\n`);
   const digest = isLead ? conversationDigest(root, { ...rec, id: runId }) : '';
-  const opts = { cwd: root, busRoot: root, mode, timeoutMs, manifest, from: 'human', model: person.model || undefined, name: person.name, onOutput };
+  const opts = { cwd: root, busRoot: root, mode, timeoutMs, manifest, from: 'human', model: person.model || undefined, effort: person.effort || undefined, name: person.name, onOutput, ...(person.agent === 'claude' ? { skills: claudePluginSkills(root) } : {}) };
   const lets = decide && isLead;
   // Messages the lead had not seen yet (sent while the auditor checked, say) come with this one.
   if (isLead && rec.leadInbox?.length) { text = `${text}${inboxText(rec.leadInbox)}`; updateRun(root, runId, (x) => { x.leadInbox = null; }); }

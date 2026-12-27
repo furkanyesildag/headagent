@@ -22,6 +22,7 @@ import { appendMemory } from './bundle.js';
 import { doctor, setup } from './setup.js';
 import { adoptConversation, isStale, recoverRun, repoConversations } from './team.js';
 import { conversationRel, readConversation } from './conversation.js';
+import { pendingAsks } from './approvals.js';
 
 const safe = (fn, d) => { try { return fn(); } catch { return d; } };
 
@@ -167,8 +168,36 @@ export class App {
     this.paint();
   }
 
+  /**
+   * Keys that arrive together (a held arrow key, fast typing, a slow terminal, a paste) come in one
+   * chunk: split it into keys, so none is lost, and paint once at the end. Typed text stays one
+   * piece where you are typing, so a paste goes in at once.
+   */
   onKey = (buf) => {
-    const key = String(buf);
+    const str = String(buf);
+    // Where you type, a chunk without escape sequences is typed or pasted text: it goes in whole
+    // (its line breaks become spaces), and only an Enter at its very end still sends it.
+    if (this.top?.typing && str.length > 1 && /[^\x00-\x1f\x7f]/.test(str) && !/[\x1b\x7f\b]/.test(str)) {
+      const body = /[^\r\n]\r$/.test(str) && !/[\r\n]/.test(str.slice(0, -1)) ? str.slice(0, -1) : str;
+      this.batch = true;
+      try { this.onOneKey(body); if (body !== str) this.onOneKey('\r'); } finally { this.batch = false; }
+      this.paint();
+      return;
+    }
+    const keys = str.length <= 1 ? [str] : str.match(/\x1b\[[0-9;?]*[A-Za-z~]|\x1bO[A-Za-z]|\x1b|\r\n|[\x00-\x1f\x7f]|[^\x00-\x1f\x7f\x1b]+/g) || [];
+    this.batch = true;
+    try {
+      for (const k of keys) {
+        if (this.done || this.suspended) break;
+        const one = k === '\x1bOA' ? '\x1b[A' : k === '\x1bOB' ? '\x1b[B' : k === '\x1bOC' ? '\x1b[C' : k === '\x1bOD' ? '\x1b[D' : k;
+        const typing = Boolean(this.top?.typing);
+        for (const x of typing || one.length === 1 || one.startsWith('\x1b') ? [one] : [...one]) this.onOneKey(x);
+      }
+    } finally { this.batch = false; }
+    this.paint();
+  };
+
+  onOneKey(key) {
     const s = this.top;
     if (!s) return;
     if (key === '\u0003' || (key === 'q' && !s.typing)) {
@@ -196,10 +225,10 @@ export class App {
       if (hit) { s.sel = items.indexOf(hit); hit.run?.(this); return; }
     }
     this.paint();
-  };
+  }
 
   paint() {
-    if (this.suspended || this.done || !this.top) return;
+    if (this.batch || this.suspended || this.done || !this.top) return;
     const screen = this.render();
     this.out.write(`${ESC}H${screen.split('\n').map((l) => `${l}${ESC}K`).join('\n')}${ESC}J`);
   }
@@ -418,17 +447,19 @@ export function homeScreen() {
       const active = runs.find((r) => !r.ended);
       const agents = (app.data.agents() || []).filter((a) => a.installed);
       const bundle = app.data.bundle();
-      // The conversation you were last in, one key away.
-      const last = !active ? runs.find((r) => r.ended && (r.kind || 'team') === 'team') : null;
+      // The conversation you were last in, one key away: the one the team works on now, else the latest.
+      const last = active || runs.find((r) => r.ended && (r.kind || 'team') === 'team') || null;
+      const asking = active ? pendingAsks(active).length : 0;
       return [
         ...(last ? [{
-          key: 'c', label: `Continue: ${cut(last.goal, 34)}`, badge: T.muted(ago(new Date(lastActive(last)).toISOString())),
-          hint: 'Pick up where you left off: the same lead and team, and the lead remembers the conversation. Say what is next, talk to an agent, or ship it.',
+          key: 'c', label: `${active ? 'Back to' : 'Continue'}: ${cut(last.goal, 34)}`,
+          badge: asking ? T.yellow(asking > 1 ? `⚠ ${asking} ask you` : '⚠ asks you') : active ? T.yellow('● working') : T.muted(ago(new Date(lastActive(last)).toISOString())),
+          hint: active ? 'The run the team is working on: its conversation, with its menu behind it (esc). Answer what an agent asks, message the lead, or watch the team.' : 'Pick up where you left off: the same lead and team, and the lead remembers the conversation. Say what is next, talk to an agent, or ship it.',
           preview: (a, w) => conversationPreview(a, last, w),
           run: (a) => openConversation(a, { runId: last.id, record: last }),
         }] : []),
         { key: '1', label: 'Start a team run', hint: 'Type a goal, pick a lead and a team; the lead asks you first, then plans, delegates and reviews.', preview: previewStart, run: (a) => a.push(newRunScreen(a)) },
-        { key: '2', label: 'Watch', badge: active ? T.yellow('● running') : '', hint: 'The live dashboard: org chart, tasks, what each agent is doing. ↑↓ + Enter inside to look closer.', preview: previewWatch, run: (a) => { if (active) return a.suspend(() => a.commands.top?.({ _: [], run: active.id }, a.cwd), { pauseAfter: false }); const last = listRuns(a.cwd)[0]; return last ? openConversation(a, { runId: last.id, record: last }) : a.say(a.T.yellow('No team runs here yet: start one with 1.')); } },
+        { key: '2', label: 'Watch', badge: active ? T.yellow('● running') : '', hint: 'The live dashboard: org chart, tasks, what each agent is doing. ↑↓ + Enter inside to look closer.', preview: previewWatch, run: (a) => { if (active) { const { ctl } = openConversation(a, { runId: active.id, record: active }); return ctl.watch(a); } const last = listRuns(a.cwd)[0]; return last ? openConversation(a, { runId: last.id, record: last }) : a.say(a.T.yellow('No team runs here yet: start one with 1.')); } },
         { key: '3', label: 'Conversations', badge: runs.length ? T.muted(`${runs.length}`) : '', hint: 'Every team run is a conversation you can come back to: continue it with more work or changes, talk to its agents, read the report, ship it.', preview: previewRuns, run: (a) => a.push(runsScreen()) },
         { key: '4', label: 'Agents', badge: T.muted(`${agents.length} found`), hint: 'Which agent CLIs are on this machine, their models, how to sign in, connecting headagent over MCP.', preview: previewAgents, run: (a) => a.push(agentsScreen()) },
         { key: '5', label: 'Quick task', hint: 'One task for one agent, the same question to several at once, or a plan → build → review relay.', run: (a) => a.push(quickScreen()) },

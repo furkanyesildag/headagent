@@ -34,6 +34,7 @@ All text files are UTF-8 Markdown. Frontmatter, where used, is YAML between `---
 - `agents` (object, optional): runner overrides and custom runners (§9).
 - `teams` (object, optional): named team definitions (§10).
 - `gates` (array of strings, optional): quality gates, shell commands every writing task of `headagent team` must pass where it worked.
+- `allowCommands` (array of strings, optional): more commands Claude Code members may run in check and write mode, besides the built-in tests and build tools (`xcodebuild`, `swift build`, `./gradlew`, `cargo build`…). Entries with shell operators are ignored.
 
 ## 3. Context — `context.md`
 

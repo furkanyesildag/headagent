@@ -68,18 +68,24 @@ function within(p, ms) {
   return Promise.race([p, new Promise((r) => { t = setTimeout(r, ms); })]).finally(() => clearTimeout(t));
 }
 
-/** Read a body, refusing (413) past `limit`. The rest is drained so the client gets the answer. */
+/**
+ * Read a body, refusing (413) past `limit`. The refusal waits until the client has sent the rest
+ * (dropped as it comes): answering and closing while it still writes resets the connection, and
+ * the client never sees the 413. A flood, or a client that stalls, is not waited for.
+ */
 function readBody(req, limit) {
   return new Promise((resolve, reject) => {
-    let size = 0; let over = false; const parts = [];
-    const refuse = () => { over = true; parts.length = 0; reject(httpError(413, `Body too large (at most ${limit} bytes).`)); };
+    let size = 0; let timer = null; const parts = [];
+    const answer = () => { clearTimeout(timer); reject(httpError(413, `Body too large (at most ${limit} bytes).`)); };
+    const refuse = () => { parts.length = 0; timer = setTimeout(answer, 2000); };
     if (Number(req.headers['content-length']) > limit) refuse();
     req.on('data', (c) => {
       size += c.length;
-      if (over) { if (size > limit * 2 + (1 << 20)) req.destroy(); return; } // stop draining a flood
+      if (timer) { if (size > limit * 2 + (1 << 20)) { answer(); req.destroy(); } return; }
       if (size > limit) refuse(); else parts.push(c);
     });
-    req.on('end', () => { if (!over) resolve(Buffer.concat(parts)); });
+    req.on('end', () => { if (timer) answer(); else resolve(Buffer.concat(parts)); });
+    req.on('close', () => clearTimeout(timer));
     req.on('error', reject);
     req.on('close', () => reject(httpError(400, 'The request was cut off.')));
   });

@@ -82,7 +82,7 @@ test('trace: listTraces newest first, readTrace by id, prefix, last and file', a
 });
 
 const SYNTHETIC = {
-  meta: { id: 'run-1', task: 'open settings and turn on dark mode', model: 'anthropic:claude-opus-5-5', driver: 'x11', live: true },
+  meta: { id: 'run-1', task: 'open settings and turn on dark mode', model: 'anthropic:claude-opus-5-6', driver: 'x11', live: true },
   events: [
     { t: 0, event: 'start', id: 'run-1' },
     { t: 1, step: 1, event: 'capture', ms: 100 },
@@ -109,7 +109,7 @@ test('trace: renderReplay shows a row a step, totals, p50/p90 and the slowest cl
   const text = out.split('\n');
   assert.match(text[0], /^screen run run-1 {2}· {2}done in 5\.20 s {2}· {2}2 steps$/);
   assert.match(out, /task: open settings and turn on dark mode/);
-  assert.match(out, /model anthropic:claude-opus-5-5 · driver x11 · live/);
+  assert.match(out, /model anthropic:claude-opus-5-6 · driver x11 · live/);
   const head = text.find((l) => l.startsWith('step'));
   for (const h of ['capture', 'encode', '1st line', 'inference', 'dispatch', 'settle', 'total', 'actions']) assert.ok(head.includes(h), h);
   const row1 = text.find((l) => l.startsWith('1 '));
@@ -150,7 +150,7 @@ test('trace: bench times capture, encode and (with a brain) inference', async ()
   assert.equal(r.capture.n, 3);
   assert.ok(r.capture.min >= 14, `capture timed alone (${r.capture.min})`);
   assert.equal(r.encode.n, 3);
-  assert.ok(r.encode.max < r.capture.min + 1000);
+  assert.ok(r.encode.min >= 0); // no upper limit: that would time the machine, not the code
   assert.equal(r.inference.n, 3);
   assert.ok(r.inference.min >= 4);
   assert.equal(asked.length, 3);

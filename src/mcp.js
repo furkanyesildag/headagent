@@ -16,6 +16,22 @@ import { RUNNER_IDS, installedAgents } from './runners.js';
 import { runScreen, screenAct, screenElements, screenLook } from './screen/index.js';
 import { resolveSession } from './sessions/index.js';
 import { VERSION } from './version.js';
+import { gateDecision } from './approvals.js';
+
+// The gate: `headagent mcp` with HEADAGENT_GATE=1 is the permission prompt of a team member's
+// Claude Code (--permission-prompt-tool). It has one tool, which Claude Code itself calls when
+// the agent wants something its permissions do not cover; the human answers on the dashboard.
+const gate = () => process.env.HEADAGENT_GATE === '1';
+export const GATE_TOOLS = [{
+  name: 'approve',
+  description: 'Internal to headagent: Claude Code calls this to ask the human for a permission. Never call it yourself.',
+  inputSchema: { type: 'object', properties: { tool_name: { type: 'string' }, input: { type: 'object' }, tool_use_id: { type: 'string' } }, required: ['tool_name'] },
+}];
+async function gateCall(args, ctx) {
+  const env = process.env;
+  const answer = await gateDecision(env.HEADAGENT_ROOT || process.cwd(), { runId: env.HEADAGENT_RUN, node: env.HEADAGENT_AGENT || 'agent', task: env.HEADAGENT_TASK || null, tool: args.tool_name, input: args.input || {}, signal: ctx.signal });
+  return text(JSON.stringify(answer));
+}
 
 const SUPPORTED = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 
@@ -158,7 +174,7 @@ export const TOOLS = [
       type: 'object',
       properties: {
         agent: AGENT_ENUM,
-        model: str('Optional model for that agent, e.g. claude-sonnet-5-5, gpt-5.5, gemini-3-pro. Default: the CLI\'s own default.'),
+        model: str('Optional model for that agent, e.g. claude-sonnet-5-6, gpt-5.5, gemini-3-pro. Default: the CLI\'s own default.'),
         task: str('Self-contained task description, with acceptance criteria.'),
         mode: MODE,
         timeout_seconds: { type: 'number', description: 'Default 900.' },
@@ -183,7 +199,7 @@ export const TOOLS = [
       properties: {
         goal: str('What the team should achieve, with acceptance criteria.'),
         lead: str('Lead as agent[@model], e.g. "claude@claude-fable-5-2". Omit to use the team in .headagent/headagent.json or the installed CLIs.'),
-        members: strs('Members as [name=]agent[@model[+model…]][:role], e.g. ["backend=codex@gpt-5.5", "gemini@gemini-3-pro:tests", "claude@claude-sonnet-5-5:review"]. Several models joined with + (e.g. "opencode@ollama/qwen3:14b+opencode/glm-5-free") let the lead pick one per task.'),
+        members: strs('Members as [name=]agent[@model[+model…]][:role], e.g. ["backend=codex@gpt-5.5", "gemini@gemini-3-pro:tests", "claude@claude-sonnet-5-6:review"]. Several models joined with + (e.g. "opencode@ollama/qwen3:14b+opencode/glm-5-free") let the lead pick one per task.'),
         team: str('Name of a team defined under "teams" in .headagent/headagent.json.'),
         audit: str('Optional independent auditor as agent[@model] (or "auto": a different vendor than the lead). It reviews the lead\'s signed-off result; if it finds problems, the lead gets them back for another round.'),
         rounds: { type: 'number', description: 'Extra follow-up rounds the lead may order after its review (default 1).' },
@@ -192,6 +208,7 @@ export const TOOLS = [
         timeout_seconds: { type: 'number', description: 'Per agent run (default 900).' },
         gates: strs('Optional quality gates: shell commands every writing task must pass where it worked, e.g. ["npm test"]. A failure goes back to the member once, then the task fails.'),
         budget_usd: { type: 'number', description: 'Optional cost cap in US dollars: once the run has cost this much (as the CLIs report it), no new task starts; running ones finish.' },
+        access: str('What the team\'s agents may do. safe (default): tests, builds and edits only. ask: anything else is asked to the human on the dashboard (only when someone watches it). full: anything, without asking (only when the human said so).', { enum: ['safe', 'ask', 'full'] }),
         branch: str('Optional: when the run is approved, commit the team\'s changes (only theirs, not uncommitted work from before the run) to a new branch and move the working tree onto it. A branch name, or "auto" for headagent/<goal-slug>.'),
         pr: { type: 'boolean', description: 'Implies branch: also push it and open a draft pull request (gh). Only when the user asked for a PR.' },
       },
@@ -262,7 +279,7 @@ export const TOOLS = [
       properties: {
         task: str('What to do and what to verify, with the URL or app to open.'),
         mode: str('read: look only · check (default) / write: click and type · yolo: also steps that would otherwise wait for the user (needs HEADAGENT_ALLOW_YOLO=1).', { enum: ['read', 'check', 'write', 'yolo'] }),
-        model: str('Vision model, e.g. anthropic:claude-opus-5-5, openai:gpt-5.5, ollama:qwen2.5vl, claude (your Claude Code sign-in). Default: the configured one.'),
+        model: str('Vision model, e.g. anthropic:claude-opus-5-6, openai:gpt-5.5, ollama:qwen2.5vl, claude (your Claude Code sign-in). Default: the configured one.'),
         target_app: str('Optional: work inside this app only (it sees only its windows and can use its accessibility elements), e.g. "firefox".'),
         input: str('drive (default): the real mouse and keyboard · background: through the app\'s accessibility tree, without the user\'s mouse (needs target_app).', { enum: ['drive', 'background'] }),
         max_steps: { type: 'number', description: 'Default 20.' },
@@ -300,6 +317,12 @@ const text = (t) => ({ content: [{ type: 'text', text: t }] });
 function fmtRun(r) {
   const head = `## ${r.agent} — ${r.ok ? 'done' : 'FAILED'} (${Math.round(r.durationMs / 1000)}s)`;
   return r.ok ? `${head}\n\n${r.output || '(no output)'}` : `${head}\n\n${r.error}${r.output ? `\n\n${r.output}` : ''}`;
+}
+
+/** An agent may not give a team full access on its own: like yolo, the human allows it (HEADAGENT_ALLOW_YOLO=1). */
+function teamAccess(access) {
+  if (access === 'full' && process.env.HEADAGENT_ALLOW_YOLO !== '1') throw Object.assign(new Error('access "full" lets every agent do anything; it needs HEADAGENT_ALLOW_YOLO=1 in the MCP server\'s environment (set by the human).'), { code: -32602 });
+  return ['ask', 'full'].includes(access) ? access : 'safe';
 }
 
 function checkMode(mode) {
@@ -428,7 +451,7 @@ export async function callTool(name, args = {}, ctx = {}) {
       const team = resolveTeam(cwd, { team: args.team, lead: args.lead, members: args.members, audit: args.audit });
       if (Object.values(flatModes(team)).includes('yolo')) checkMode('yolo');
       const res = await runTeam(cwd, {
-        goal: args.goal, team, rounds: args.rounds === undefined ? 1 : Number(args.rounds), from: me(), worktrees: Boolean(args.worktrees), brief: args.brief || null, budget: Number(args.budget_usd) > 0 ? Number(args.budget_usd) : null, gates: Array.isArray(args.gates) && args.gates.length ? args.gates : null,
+        goal: args.goal, team, rounds: args.rounds === undefined ? 1 : Number(args.rounds), from: me(), worktrees: Boolean(args.worktrees), brief: args.brief || null, budget: Number(args.budget_usd) > 0 ? Number(args.budget_usd) : null, gates: Array.isArray(args.gates) && args.gates.length ? args.gates : null, access: teamAccess(args.access),
         timeoutMs: (Number(args.timeout_seconds) || 900) * 1000,
       });
       let shipText = '';
@@ -541,6 +564,7 @@ export async function handle(msg, ctx = {}) {
   const { id, method, params = {} } = msg;
   switch (method) {
     case 'initialize': {
+      if (gate()) return { protocolVersion: SUPPORTED.includes(params.protocolVersion) ? params.protocolVersion : SUPPORTED[0], capabilities: { tools: {} }, serverInfo: { name: 'headagent-gate', version: VERSION } };
       if (!session.agent) session.agent = canonicalAgent(params.clientInfo?.name);
       try { heartbeat(root(), me(), { client: params.clientInfo?.name || null, via: 'mcp', pid: process.pid }); } catch { /* read-only fs etc. */ }
       return {
@@ -551,8 +575,12 @@ export async function handle(msg, ctx = {}) {
       };
     }
     case 'ping': return {};
-    case 'tools/list': return { tools: TOOLS };
+    case 'tools/list': return { tools: gate() ? GATE_TOOLS : TOOLS };
     case 'tools/call':
+      if (gate()) {
+        if (params.name !== 'approve') return { ...text(`Unknown tool ${params.name}`), isError: true };
+        try { return await gateCall(params.arguments || {}, ctx); } catch (e) { return text(JSON.stringify({ behavior: 'deny', message: `headagent could not ask the human: ${e.message}` })); }
+      }
       try {
         try { heartbeat(root(), me()); } catch { /* ignore */ }
         return await callTool(params.name, params.arguments || {}, ctx);

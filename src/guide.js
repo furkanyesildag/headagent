@@ -66,8 +66,8 @@ Six steps, with the steps and a live org chart on the left. \`1\`–\`6\` jump b
 ## What happens next
 
 1. **The lead asks you first.** It reads the repository, then asks only what it cannot look up: scope, edge cases, interfaces, what "done" means. Each question comes as a card with its recommended answer already picked, so Enter accepts it. You can also write your own answer or let the lead decide. Then it writes a **brief** with acceptance criteria. You accept it, or send it back with a change. Everyone works from that brief.
-2. **Plan.** The lead splits the goal into tasks: who does what, read or write, and after which other tasks. It picks a model per task for members that have several, and names a skill when one fits.
-3. **Work.** Independent tasks run at the same time. A task gets the results of the tasks it depends on. Without worktrees, one task edits files at a time. With worktrees, every writer works in its own copy of the repository and its changes are merged back when it is done; if two writers change the same lines, the second patch is kept aside and the lead sees the conflict.
+2. **Plan.** The lead splits the goal into tasks: who does what, read or write, and after which other tasks. In a team of two or more, each member gets a different job: direction, making, independent parts, fresh eyes, finishing. It picks a model per task for members that have several, and names a skill when one fits.
+3. **Work.** Independent tasks run at the same time. A task gets the results of the tasks it depends on. Everyone also gets your request in your own words and the **team memory**: what the others decided or found out so far. Without worktrees, one task edits files at a time. With worktrees, every writer works in its own copy of the repository and its changes are merged back when it is done; if two writers change the same lines, the second patch is kept aside and the lead sees the conflict.
 4. **Review.** The lead reads every report and the real \`git diff\`, runs the tests, and answers APPROVE or CHANGES. CHANGES comes with follow-up tasks, which run for up to \`--rounds\` more rounds.
 5. **Audit.** If you chose an auditor, it checks the goal, the diff and the lead's sign-off. If it finds problems, the lead gets them back and runs another round.
 6. **Report.** A full report in \`.headagent/runs/\`: every task, every answer, cost per agent where the CLI reports it.
@@ -401,7 +401,7 @@ headagent screen live on                    # let it really click and type (off 
 It is a member like any other, but only when you name it. Automatic teams, relays and auditors never pick it.
 
 \`\`\`
-headagent team "add a dark mode toggle" --members codex@gpt-5.5,ui=screen@anthropic/claude-opus-5-5
+headagent team "add a dark mode toggle" --members codex@gpt-5.5,ui=screen@anthropic/claude-opus-5-6
 \`\`\`
 
 The lead is told what it can do: it gives the screen agent UI checks after the code they check is written. In \`read\` mode the screen agent only looks; in \`check\` and \`write\` mode it clicks and types. It never edits files. Screen tasks run one at a time, because there is one screen.
@@ -419,7 +419,7 @@ Any model that reads images. \`--model\`, or \`headagent screen model <name>\` t
 
 | Name | Needs |
 |---|---|
-| \`anthropic:claude-opus-5-5\` | \`ANTHROPIC_API_KEY\` |
+| \`anthropic:claude-opus-5-6\` | \`ANTHROPIC_API_KEY\` |
 | \`openai:gpt-5.5\` | \`OPENAI_API_KEY\` |
 | \`gemini:gemini-3-pro\` | \`GEMINI_API_KEY\` |
 | \`openrouter:<vendor/model>\` | \`OPENROUTER_API_KEY\` |
