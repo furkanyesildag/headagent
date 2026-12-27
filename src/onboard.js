@@ -273,7 +273,7 @@ export async function onboarding({ results, io = {}, models: modelsFn, setupFn, 
 
   const leadOrder = order.filter((r) => chosen.includes(r.id));
   const leadInitial = Math.max(0, leadOrder.findIndex((r) => r.id === (prev?.lead?.agent || 'claude')));
-  const lead = await select(`${T.bold('Who leads by default?')} ${T.muted('it does the work, or leads your team')}`, leadOrder.map((r) => ({ label: r.label, hint: r.status === 'ready' ? '' : STATUS[r.status]?.text, value: r.id })), { initial: leadInitial, ...io });
+  const lead = await select(`${T.bold('Who leads by default?')} ${T.muted('it plans, assigns and reviews')}`, leadOrder.map((r) => ({ label: r.label, hint: r.status === 'ready' ? '' : STATUS[r.status]?.text, value: r.id })), { initial: leadInitial, ...io });
 
   let model;
   out.write(C.dim('Looking up the models it can use…\n'));

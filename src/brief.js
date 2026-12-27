@@ -20,11 +20,11 @@ export function grillPrompt({ goal, lead, manifest, history = [], round = 1, max
   const last = round >= maxRounds;
   const roster = lead.members.map((m) => `- ${m.name}: ${describeNode(m, manifest)}${m.role ? ` — ${m.role}` : ''}`).join('\n');
   return [
-    lead.solo ? 'You are going to do the job below yourself, start to finish, in this session. Before you start, make sure you understand exactly what the human wants.' : `You are ${lead.name}, the LEAD of a team of AI coding agents coordinated by headagent. Before you plan or assign anything, make sure you understand exactly what the human wants.`,
+    `You are ${lead.name}, the LEAD of a team of AI coding agents coordinated by headagent. Before you plan or assign anything, make sure you understand exactly what the human wants.`,
     '',
     `<goal>\n${goal.trim()}\n</goal>`,
     '',
-    lead.solo ? '' : `Your team:\n${roster}`,
+    `Your team:\n${roster}`,
     '',
     'Study the repository yourself first (read-only: do not modify files). Facts that the code, docs, config or git history can answer are your job: never ask the human for them.',
     SHELL_HINT,

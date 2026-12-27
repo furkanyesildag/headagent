@@ -52,58 +52,21 @@ test('editText: typing, cursor moves, delete, paste with newlines, submit and ca
   for (const l of lines) assert.ok([...stripAnsi(l)].length <= 10);
 });
 
-test('run form: one maker is the default; it starts at once, with no questions and no plan', async () => {
-  const { app, keys, type, screen } = setup();
-  app.push(newRunScreen(app));
-  type('Add slugify');
-  keys('\r');
-  await until(() => /‹ /.test(screen()));
-  assert.match(screen(), /Who does it\?/);
-  keys('\r');
-  assert.match(screen(), /Any helpers\?/);
-  assert.match(screen(), /none: one maker/);
-  keys('\r');
-  assert.match(screen(), /A second look at the end\?/);
-  keys('\r');
-  assert.match(screen(), /It asks me first/);
-  assert.doesNotMatch(screen(), /plan/i);
-  keys('\r');
-  assert.match(screen(), /★ maker.*does the whole job itself/);
-  assert.match(screen(), /◎ critic/);
-  assert.match(screen(), /questions first no/);
-  for (const l of app.render().split('\n')) assert.ok([...stripAnsi(l)].length <= 129);
-});
-
-test('run form: saving with helpers keeps the team for next time', async () => {
-  const { app, keys, type, screen } = setup();
-  const { loadConfig } = await import('../src/config.js');
-  app.push(newRunScreen(app));
-  type('Do it');
-  keys('\r', '3', ' ', '6', 's');
-  assert.equal(loadConfig().team, true);
-  app.pop();
-  app.push(newRunScreen(app));
-  type('Do it');
-  keys('\r', '3');
-  assert.match(screen(), /1 member /);
-  keys(' ', '6', 's');
-  assert.equal(loadConfig().team, false);
-});
-
 test('new team run form: six steps with a live org chart; enter on review starts the interview', async () => {
   const { app, keys, type, screen } = setup();
   app.top.onKey?.('x', app); // home ignores it
   app.push(newRunScreen(app));
-  assert.match(screen(), /What do you want done\?/);
+  assert.match(screen(), /What should the team do\?/);
   keys('\r');
   assert.match(screen(), /Type a goal first/, 'cannot leave step 1 empty');
   type('Add slugify');
   keys('\r');
   await until(() => /‹ /.test(screen()));
-  keys('\r', ' ');
+  assert.match(screen(), /Who leads\?/);
+  keys('\r');
   assert.match(screen(), /Who is on the team\?/);
-  assert.match(screen(), /1 member /);
-  keys('\u001b[B', ' ');
+  assert.match(screen(), /1 member /, 'your saved defaults (here: everyone but the lead) start switched on');
+  keys(' ');
   assert.match(screen(), /2 members/);
   keys('e'); type('tests'); keys('\r');
   assert.match(screen(), /· tests/);
@@ -380,13 +343,13 @@ test('app: keys that arrive together are all handled; a paste with a line break 
   app.push(newRunScreen(app));
   app.onKey('Add a\r\nthing');
   assert.match(screen(), /Add a thing/);
-  assert.match(screen(), /What do you want done\?/, 'still on the goal');
+  assert.match(screen(), /What should the team do\?/, 'still on the goal');
   app.onKey('\u007f\u007f\u007f\u007f\u007f\u007f');
   assert.doesNotMatch(screen(), /Add a thing/, 'held backspace deletes every time');
   assert.match(screen(), /Add a/);
   keys('\r'); // → lead
   app.onKey('\t\t'); // two steps at once
-  assert.match(screen(), /A second look at the end\?/);
+  assert.match(screen(), /An auditor\?/);
   app.onKey('\u001b[B\u001b[B'); // a held arrow: both count (from "another vendor" past Alpha to Beta)
   assert.match(screen(), /◉ Beta/);
 });

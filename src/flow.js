@@ -8,7 +8,6 @@ import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync } from 'node
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { applyLook, box, BRAND, columns, currentLook, cut, keyBar, LINES, mix, pad, PALETTE, theme, THEMES, VENDORS } from './theme.js';
-import { canMake, defaultCritic, isLight } from './solo.js';
 import { autoAuditor, chatLog, converse, isStale, logChat, normalizeTeam, orgChart, recoverRun, runPeople, runTeam, talkTo, teamDef, turnTasks } from './team.js';
 import { postSteer, readState, updateRun } from './bus.js';
 import { ACCESS, accessIds, answerApproval, normAccess, pendingAsks } from './approvals.js';
@@ -164,18 +163,18 @@ export function newRunScreen(app) {
   const leadId = cfg.lead?.agent && agents.some((a) => a.id === cfg.lead.agent) ? cfg.lead.agent : (agents.find((a) => a.id === 'claude') || agents[0])?.id;
   // Read once: the org chart is drawn on every paint, and the bundle is several files.
   const manifest = manifestOf(app.cwd);
-  // A light model saved as lead before one maker was the default was never meant to do all the work.
-  const leadModel = cfg.team === undefined && isLight(cfg.lead?.model) ? undefined : cfg.lead?.model;
   const st = {
     step: 0, row: 0, goal: { value: '', cursor: 0 }, models: null, roleEdit: null, modelPick: null, typeModel: null,
-    lead: { agent: leadId, model: leadModel ?? null, effort: cfg.lead?.effort || null },
+    lead: { agent: leadId, model: cfg.lead?.model ?? null, effort: cfg.lead?.effort || null },
     // A member's models: the first is its default; with more than one, the lead picks per task.
     // parallel: how many of its tasks it may work on at once.
-    members: Object.fromEntries(agents.map((a) => [a.id, { on: cfg.team === true && (cfg.members ? cfg.members.includes(a.id) : a.id !== leadId && saved.includes(a)), model: undefined, models: Array.isArray(cfg.models?.[a.id]) ? [...cfg.models[a.id]] : [], role: '', effort: cfg.efforts?.[a.id] || null, parallel: Number(cfg.parallel?.[a.id]) || 1 }])),
+    members: Object.fromEntries(agents.map((a) => [a.id, { on: a.id !== leadId && saved.includes(a), model: undefined, models: Array.isArray(cfg.models?.[a.id]) ? [...cfg.models[a.id]] : [], role: '', effort: cfg.efforts?.[a.id] || null, parallel: Number(cfg.parallel?.[a.id]) || 1 }])),
     audit: { kind: 'auto', agent: null, model: null, effort: null },
-    worktrees: true, grill: null, approve: false, after: 'ask', access: normAccess(cfg.access),
+    worktrees: true, grill: true, approve: false, after: 'ask', access: normAccess(cfg.access),
     git: isGitRepo(app.cwd), error: '',
   };
+  // Nobody else saved? Then the lead's own CLI builds too (on its default model), until you pick others.
+  if (!Object.values(st.members).some((m) => m.on) && agents[0]) st.members[(agents.find((a) => a.id !== leadId) || agents[0]).id].on = true;
   modelsByAgent(agents.map((a) => a.id)).then((m) => {
     st.models = m;
     for (const a of agents) {
@@ -183,25 +182,21 @@ export function newRunScreen(app) {
       if (mem.models.length) mem.model = mem.models[0];
       else if (mem.model === undefined) { mem.model = modelChoices(m, a.id)[0]; mem.models = mem.model ? [mem.model] : []; }
     }
-    if (st.lead.model === null && leadModel === undefined) st.lead.model = modelChoices(m, st.lead.agent)[0];
+    if (st.lead.model === null && cfg.lead?.model === undefined) st.lead.model = modelChoices(m, st.lead.agent)[0];
     app.paint();
   }).catch(() => { st.models = {}; app.paint(); });
 
   const writers = () => Object.values(st.members).filter((m) => m.on).length;
-  // Nobody else on the team: one agent does the whole job itself (see solo.js). The default.
-  const solo = () => writers() === 0;
-  // A team's lead asks first; a maker starts right away, as it would in its own CLI. You can switch either.
-  const grill = () => st.grill ?? !solo();
-  const stepNames = () => (solo() ? ['Goal', 'Maker', 'Helpers', 'Critic', 'Options', 'Review'] : STEPS);
   const buildTeam = () => {
     const members = agents.filter((a) => st.members[a.id].on).map((a) => {
       const m = st.members[a.id];
       const role = m.role.trim();
       return { agent: a.id, model: m.models[0] || undefined, models: m.models.length > 1 ? m.models : undefined, effort: m.effort || undefined, parallel: m.parallel > 1 ? m.parallel : undefined, role: role || undefined, name: role && !/\s/.test(role) ? role : undefined };
     });
-    const def = { ...(members.length ? {} : { solo: true }), lead: { agent: st.lead.agent, model: st.lead.model || undefined, effort: st.lead.effort || undefined }, members };
+    if (!members.length) return null;
+    const def = { lead: { agent: st.lead.agent, model: st.lead.model || undefined, effort: st.lead.effort || undefined }, members };
     let team = normalizeTeam(def);
-    if (st.audit.kind === 'auto') team = normalizeTeam({ ...def, auditor: (team.solo ? defaultCritic : autoAuditor)(manifest, team) });
+    if (st.audit.kind === 'auto') team = normalizeTeam({ ...def, auditor: autoAuditor(manifest, team) });
     else if (st.audit.kind === 'agent') team = normalizeTeam({ ...def, auditor: { agent: st.audit.agent, model: st.audit.model || undefined, effort: st.audit.effort || undefined } });
     return team;
   };
@@ -209,14 +204,14 @@ export function newRunScreen(app) {
     const T = app.T;
     if (i === 0) return st.goal.value ? cut(st.goal.value, 30) : '';
     if (i === 1) return `${vend(T, st.lead.agent, agents.find((a) => a.id === st.lead.agent)?.label || '')}${st.lead.model ? T.muted(` · ${st.lead.model}`) : ''}${effortTag(T, st.lead.effort)}`;
-    if (i === 2) { const on = agents.filter((a) => st.members[a.id].on); return on.length ? on.map((a) => `${vend(T, a.id, a.label.split(' ')[0])}${st.members[a.id].models.length > 1 ? T.muted(` (${st.members[a.id].models.length} models)`) : ''}`).join(T.faint(', ')) : T.muted('none: one maker'); }
-    if (i === 3) return st.audit.kind === 'none' ? T.muted('none') : st.audit.kind === 'auto' ? T.muted(solo() ? 'one look at the end' : 'another vendor') : vend(T, st.audit.agent, agents.find((a) => a.id === st.audit.agent)?.label || '');
-    if (i === 4) return T.muted([st.access === 'full' ? 'full access' : st.access === 'safe' ? 'safe' : 'asks me', st.worktrees && st.git && writers() > 1 ? 'worktrees' : '', grill() ? 'questions first' : '', st.approve && !solo() ? 'I approve the plan' : '', AFTER.find(([k]) => k === st.after)[1]].filter(Boolean).join(' · '));
+    if (i === 2) { const on = agents.filter((a) => st.members[a.id].on); return on.length ? on.map((a) => `${vend(T, a.id, a.label.split(' ')[0])}${st.members[a.id].models.length > 1 ? T.muted(` (${st.members[a.id].models.length} models)`) : ''}`).join(T.faint(', ')) : T.red('nobody yet'); }
+    if (i === 3) return st.audit.kind === 'none' ? T.muted('none') : st.audit.kind === 'auto' ? T.muted('another vendor') : vend(T, st.audit.agent, agents.find((a) => a.id === st.audit.agent)?.label || '');
+    if (i === 4) return T.muted([st.access === 'full' ? 'full access' : st.access === 'safe' ? 'safe' : 'asks me', st.worktrees && st.git && writers() > 1 ? 'worktrees' : '', st.grill ? 'questions first' : '', st.approve ? 'I approve the plan' : '', AFTER.find(([k]) => k === st.after)[1]].filter(Boolean).join(' · '));
     return '';
   };
-  const stepOk = (i) => (i === 0 ? Boolean(st.goal.value.trim()) : i === 1 ? !solo() || canMake(st.lead.agent) : true);
+  const stepOk = (i) => (i === 0 ? Boolean(st.goal.value.trim()) : i === 2 ? writers() > 0 : true);
   const go = (to) => {
-    for (let i = 0; i < Math.min(to, STEPS.length); i++) if (!stepOk(i)) { st.step = i; st.error = i === 0 ? 'Type a goal first.' : 'This agent cannot do a job alone: pick another, or add helpers (3).'; return; }
+    for (let i = 0; i < Math.min(to, STEPS.length); i++) if (!stepOk(i)) { st.step = i; st.error = i === 0 ? 'Type a goal first.' : 'Pick at least one member.'; return; }
     st.step = Math.max(0, Math.min(STEPS.length - 1, to)); st.error = '';
     // Put the cursor on what is chosen now.
     st.row = st.step === 1 ? Math.max(0, agents.findIndex((a) => a.id === st.lead.agent))
@@ -225,11 +220,11 @@ export function newRunScreen(app) {
   // The models a member can pick from: the ones its CLI lists, plus any saved earlier that it no longer lists.
   const pickList = (id) => [...new Set([...(st.models?.[id] || []).map((m) => m.id), ...st.members[id].models])];
   const optRows = () => [
-    'access', ...(st.git && writers() > 1 ? ['worktrees'] : []), 'grill', ...(solo() ? [] : ['approve']), 'after', 'skills',
+    'access', ...(st.git && writers() > 1 ? ['worktrees'] : []), 'grill', 'approve', 'after', 'skills',
   ];
 
   const screen = {
-    title: 'New run',
+    title: 'New team run',
     live: true,
     get typing() { return st.step === 0 || Boolean(st.roleEdit) || Boolean(st.typeModel); },
     keys: () => {
@@ -242,7 +237,7 @@ export function newRunScreen(app) {
       if (st.step === 2) return [['space', 'on/off'], ['←→', 'model'], ['t', 'thinking'], ['m', 'several models'], ['+', 'type a model'], ['p', 'tasks at once'], ['e', 'role'], ['enter', 'next']];
       if (st.step === 3) return [['↑↓', 'choose'], ['←→', 'model'], ['t', 'thinking'], ['+', 'type a model'], ['enter', 'next'], ['esc', 'back']];
       if (st.step === 4) return [['space', 'toggle'], ['←→', 'change'], ['enter', 'next'], ['esc', 'back']];
-      return [['enter', 'start'], ['s', 'save as my default'], ['esc', 'back']];
+      return [['enter', 'start'], ['s', 'save as my default team'], ['esc', 'back']];
     },
     onKey(key, a) {
       st.error = '';
@@ -349,7 +344,7 @@ export function newRunScreen(app) {
         else if (key === ' ' || lr) {
           const r = rows[st.row];
           if (r === 'worktrees') st.worktrees = !st.worktrees;
-          if (r === 'grill') st.grill = !grill();
+          if (r === 'grill') st.grill = !st.grill;
           if (r === 'approve') st.approve = !st.approve;
           if (r === 'after') st.after = cycle(AFTER.map(([k]) => k), st.after, lr || 1);
           if (r === 'access') st.access = cycle(accessIds, st.access, lr || 1);
@@ -362,19 +357,20 @@ export function newRunScreen(app) {
         if (key === 's') {
           const on = agents.filter((x) => st.members[x.id].on);
           saveConfig({
-            ...(on.length ? { agents: [...new Set([st.lead.agent, ...on.map((x) => x.id)])] } : {}), lead: { agent: st.lead.agent, model: st.lead.model, effort: st.lead.effort || undefined },
+            agents: [...new Set([st.lead.agent, ...on.map((x) => x.id)])], lead: { agent: st.lead.agent, model: st.lead.model, effort: st.lead.effort || undefined },
             models: Object.fromEntries(on.filter((x) => st.members[x.id].models.length).map((x) => [x.id, st.members[x.id].models])),
             efforts: Object.fromEntries(on.filter((x) => st.members[x.id].effort).map((x) => [x.id, st.members[x.id].effort])),
             parallel: Object.fromEntries(on.filter((x) => st.members[x.id].parallel > 1).map((x) => [x.id, st.members[x.id].parallel])),
-            access: st.access, team: !solo(), members: on.map((x) => x.id),
+            access: st.access,
           });
-          a.say(a.T.green('✓ saved as your default (~/.config/headagent/config.json)'));
+          a.say(a.T.green('✓ saved as your default team (~/.config/headagent/config.json)'));
           return true;
         }
         if (key === '\r') {
           const team = buildTeam();
-          const params = { goal: st.goal.value.trim(), team, worktrees: st.worktrees && st.git && writers() > 1, approvePlan: st.approve && !solo(), after: st.after, access: st.access };
-          if (grill()) a.push(interviewScreen(a, params));
+          if (!team) { st.error = 'Pick at least one member.'; return true; }
+          const params = { goal: st.goal.value.trim(), team, worktrees: st.worktrees && st.git && writers() > 1, approvePlan: st.approve, after: st.after, access: st.access };
+          if (st.grill) a.push(interviewScreen(a, params));
           else startRun(a, params);
           return true;
         }
@@ -386,7 +382,7 @@ export function newRunScreen(app) {
       const left = [
         `${T.muted('step')} ${T.accent(T.bold(`${st.step + 1}`))}${T.faint('/6')}  ${T.accent('●'.repeat(st.step + 1))}${T.faint('○'.repeat(5 - st.step))}`,
         '',
-        ...stepNames().flatMap((name, i) => {
+        ...STEPS.flatMap((name, i) => {
           const mark = i === st.step ? T.accent('❯') : i < st.step || stepOk(i) && i !== 0 && st.step > i ? T.green('✓') : T.faint('○');
           const label = i === st.step ? T.bold(T.accent(`${i + 1} ${name}`)) : i < st.step ? `${i + 1} ${name}` : T.muted(`${i + 1} ${name}`);
           const sum = summary(i);
@@ -395,9 +391,9 @@ export function newRunScreen(app) {
       ];
       let team = null;
       try { team = buildTeam(); } catch { /* incomplete */ }
-      if (team && W >= 96) left.push('', T.bold(team.solo ? 'Who does it' : 'Your team'), ...orgChart(compactModels(team), manifest, T).split('\n').map((l) => cut(l, 36)));
+      if (team && W >= 96) left.push('', T.bold('Your team'), ...orgChart(compactModels(team), manifest, T).split('\n').map((l) => cut(l, 36)));
       const { lines, row, title, note } = editor(a, W >= 96 ? W - Math.min(40, Math.max(32, Math.floor(W * 0.32))) - 5 : W - 4);
-      return frame(a, W, H, { leftTitle: 'New run', left, title, right: note || T.muted(`step ${st.step + 1} of 6`), lines: [...lines, ...(st.error ? ['', T.red(st.error)] : [])], selectRow: row });
+      return frame(a, W, H, { leftTitle: 'New team run', left, title, right: note || T.muted(`step ${st.step + 1} of 6`), lines: [...lines, ...(st.error ? ['', T.red(st.error)] : [])], selectRow: row });
     },
   };
 
@@ -414,9 +410,9 @@ export function newRunScreen(app) {
     if (st.step === 0) {
       const examples = ['Add rate limiting to the public API, with tests and docs', 'Find and fix the flaky test in the auth suite', 'Add a dark mode toggle to the settings page'];
       return {
-        title: 'What do you want done?', row: -1,
+        title: 'What should the team do?', row: -1,
         lines: [
-          ...para(T, 'In your own words. One agent does the whole job from them, or a team, if you add helpers.', w),
+          ...para(T, 'One goal, in your own words. The lead turns it into tasks, and asks you about anything unclear before it starts.', w),
           '',
           ...box(T, { width: w, active: true, lines: fieldLines(T, st.goal, (st.goalWidth = w - 4), { placeholder: 'e.g. Add rate limiting to the public API, with tests and docs' }) }),
           '',
@@ -426,7 +422,7 @@ export function newRunScreen(app) {
       };
     }
     if (st.step === 1) {
-      const lines = [...para(T, solo() ? 'One agent does the whole job itself, from your words, in one session, just as it would in its own CLI. Give it your strongest model.' : 'The lead plans, assigns, reviews every diff and runs your tests. Give it your strongest model.', w), ''];
+      const lines = [...para(T, 'The lead plans, assigns, reviews every diff and runs your tests. Give it your strongest model.', w), ''];
       const start = lines.length;
       agents.forEach((ag, i) => {
         const on = st.lead.agent === ag.id;
@@ -434,11 +430,10 @@ export function newRunScreen(app) {
         lines.push(`${on ? T.accent('◉') : T.faint('○')} ${pad(vend(T, ag.id, T.bold(ag.label)), 16)} ${pad(model, Math.max(20, w - 34))} ${statusOf(a, ag.id)}`);
       });
       lines.push('', T.faint(`t sets how hard it thinks${EFFORTS[st.lead.agent] ? ` (${EFFORTS[st.lead.agent].filter(Boolean).join(' · ')})` : ''} · + types a model that is not listed`));
-      if (solo() && isLight(st.lead.model)) lines.push('', ...wrap(`${st.lead.model} is a light model: fast and cheap, but it shows in the result. ← → picks another.`, w).map((l) => T.yellow(l)));
-      return { title: solo() ? 'Who does it?' : 'Who leads?', row: start + agents.findIndex((x) => x.id === st.lead.agent), lines: [...lines, ...typeModelLines(T, w)] };
+      return { title: 'Who leads?', row: start + agents.findIndex((x) => x.id === st.lead.agent), lines: [...lines, ...typeModelLines(T, w)] };
     }
     if (st.step === 2) {
-      const lines = [...para(T, solo() ? 'Nobody is needed here: enter goes on with one maker, which is best for an app, a design or a feature that should feel made by one hand. Switch someone on (space) only for work that splits into independent parts; then your maker leads a team instead.' : 'The members do the work. Cheaper or local models are fine here: the lead checks everything.', w), ''];
+      const lines = [...para(T, 'The members do the work. Cheaper or local models are fine here: the lead checks everything.', w), ''];
       const start = lines.length;
       let row = start;
       agents.forEach((ag, i) => {
@@ -450,7 +445,7 @@ export function newRunScreen(app) {
         const model = `${picked && !st.modelPick ? chooser(T, loading ? `${spin(a)} models…` : `${cut(name, 24 - more.length)}${more}`, true) : `${T.muted(cut(name, 26 - more.length))}${T.accent(more)}`}${effortTag(T, m.effort)}${m.parallel > 1 ? T.cyan(` ×${m.parallel}`) : ''}`;
         const role = st.roleEdit?.id === ag.id ? `${T.muted('role')} ${fieldLines(T, st.roleEdit.f, 24, { placeholder: 'e.g. backend', maxLines: 1 })[0]}` : m.role ? T.cyan(`· ${m.role}`) : picked ? T.faint('e: add a role') : '';
         if (picked) row = lines.length;
-        lines.push(`${box_} ${pad(vend(T, ag.id, m.on ? T.bold(ag.label) : ag.label), 16)} ${pad(model, 30)} ${role}${ag.id === st.lead.agent && !solo() ? T.faint('  (also leads)') : ''}`);
+        lines.push(`${box_} ${pad(vend(T, ag.id, m.on ? T.bold(ag.label) : ag.label), 16)} ${pad(model, 30)} ${role}${ag.id === st.lead.agent ? T.faint('  (also leads)') : ''}`);
         if (st.modelPick?.id === ag.id) {
           // Several models for this member: the lead picks one per task (strong for hard work, cheap for the rest).
           const list = pickList(ag.id);
@@ -470,23 +465,23 @@ export function newRunScreen(app) {
         }
       });
       lines.push('', T.faint(`${writers()} member${writers() === 1 ? '' : 's'} · space on/off · m several models · t thinking · p how many tasks at once (×2 = two side by side) · + type a model · a all`));
-      return { title: solo() ? 'Any helpers?' : 'Who is on the team?', row, lines: [...lines, ...typeModelLines(T, w)] };
+      return { title: 'Who is on the team?', row, lines: [...lines, ...typeModelLines(T, w)] };
     }
     if (st.step === 3) {
-      const lines = [...para(T, solo() ? 'When it is done, a second agent that took no part opens the result, looks at it once and says what is weak. The maker fixes it, and that is it. Small changes skip this.' : 'After the lead signs off, an auditor from another vendor checks the result and can send it back.', w), ''];
+      const lines = [...para(T, 'After the lead signs off, an auditor from another vendor checks the result and can send it back.', w), ''];
       const start = lines.length;
       const sel = st.audit.kind === 'none' ? 0 : st.audit.kind === 'auto' ? 1 : 2 + agents.findIndex((x) => x.id === st.audit.agent);
-      lines.push(`${sel === 0 ? T.accent('◉') : T.faint('○')} ${T.bold(solo() ? 'No second look' : 'No auditor')}${solo() ? T.muted('  costs the same as the agent alone') : ''}`);
-      lines.push(`${sel === 1 ? T.accent('◉') : T.faint('○')} ${T.bold(solo() ? 'Pick one for me' : 'Pick one from another vendor for me')}  ${T.faint(solo() ? 'recommended · a cheaper model' : 'recommended')}`);
+      lines.push(`${sel === 0 ? T.accent('◉') : T.faint('○')} ${T.bold('No auditor')}`);
+      lines.push(`${sel === 1 ? T.accent('◉') : T.faint('○')} ${T.bold('Pick one from another vendor for me')}  ${T.faint('recommended')}`);
       agents.forEach((ag, i) => {
         const on = sel === 2 + i;
         lines.push(`${on ? T.accent('◉') : T.faint('○')} ${pad(vend(T, ag.id, T.bold(ag.label)), 16)} ${on ? `${chooser(T, modelLabel(st.audit.model), true)}${effortTag(T, st.audit.effort)}` : ''}`);
       });
-      return { title: solo() ? 'A second look at the end?' : 'An auditor?', row: start + sel, lines: [...lines, ...typeModelLines(T, w)] };
+      return { title: 'An auditor?', row: start + sel, lines: [...lines, ...typeModelLines(T, w)] };
     }
     if (st.step === 4) {
       const rows = optRows();
-      const lines = [...para(T, solo() ? 'How it works, and what happens when it is done.' : 'How the team works, and what happens when it is done.', w), ''];
+      const lines = [...para(T, 'How the team works, and what happens when it is done.', w), ''];
       const start = lines.length;
       for (const r of rows) {
         if (r === 'access') {
@@ -495,30 +490,30 @@ export function newRunScreen(app) {
           if (st.row === rows.indexOf('access')) lines.push(...para(T, st.access === 'ask' ? 'Claude Code asks you on the dashboard and in the conversation (y allow, a always, n no). Codex and the other CLIs cannot ask while they work: give the run full access if they need more than tests, builds and edits.' : st.access === 'full' ? 'Writers run with their CLI\'s full autonomy (Claude Code bypassPermissions, Codex without its sandbox, …), so they can open apps like Safari, install things and use the network. You can switch it back with /models while the team works.' : 'Like before: anything outside tests, builds and file edits is refused without asking.', w).map((l) => `   ${T.faint(l)}`));
         }
         if (r === 'worktrees') lines.push(`${st.worktrees ? T.green('◉') : T.faint('○')} ${T.bold('Writers work at the same time')}  ${T.muted('each in its own git worktree; changes merge back')}`);
-        if (r === 'grill') lines.push(`${grill() ? T.green('◉') : T.faint('○')} ${T.bold(solo() ? 'It asks me first' : 'The lead asks me first')}  ${T.muted('decisions only, each with its recommended answer')}`);
+        if (r === 'grill') lines.push(`${st.grill ? T.green('◉') : T.faint('○')} ${T.bold('The lead asks me first')}  ${T.muted('decisions only, each with its recommended answer')}`);
         if (r === 'approve') lines.push(`${st.approve ? T.green('◉') : T.faint('○')} ${T.bold('I approve the plan before anyone works')}  ${T.muted('a approves it on the dashboard, e asks the lead for a change')}`);
         if (r === 'after') lines.push(`${T.accent('▸')} ${T.bold('When it is done')}  ${chooser(T, AFTER.find(([k]) => k === st.after)[1], st.row === rows.indexOf('after'))}`);
         if (r === 'skills') { const on = projectSkills(a.cwd); lines.push(`${T.accent('▸')} ${T.bold('Skills')}  ${on.length ? T.green(`${on.length} on`) : T.muted('none on')} ${T.muted(on.length ? cut(on.map((x) => x.name).join(', '), Math.max(10, w - 30)) : 'the lead can point members at them')}  ${T.faint('enter')}`); }
       }
       if (!st.git) lines.push('', T.faint('Not a git repository: writers run one at a time, and nothing can be committed.'));
-      else if (writers() === 1) lines.push('', T.faint('One writer: worktrees are not needed.'));
-      return { title: solo() ? 'How should it work?' : 'How should they work?', row: start + st.row, lines };
+      else if (writers() < 2) lines.push('', T.faint('One writer: worktrees are not needed.'));
+      return { title: 'How should they work?', row: start + st.row, lines };
     }
     let team = null; let err = '';
     try { team = buildTeam(); } catch (e) { err = e.message; }
     const lines = [
       ...renderMarkdown(T, `**Goal:** ${st.goal.value}`, w),
       '',
-      ...(team ? orgChart(compactModels(team), manifest, T).split('\n') : [T.red(err)]),
+      ...(team ? orgChart(compactModels(team), manifest, T).split('\n') : [T.red(err || 'Pick at least one member.')]),
       '',
       ...(team?.members.some((m) => m.models) ? [
         T.bold('The lead picks a model per task'),
         ...team.members.filter((m) => m.models).flatMap((m) => wrap(`${m.name}: ${m.models.map((x, i) => `${x}${i ? '' : ' (default)'}`).join(' · ')}`, w - 2).map((l, i) => `${i ? '  ' : T.faint('· ')}${T.muted(l)}`)),
         '',
       ] : []),
-      `${solo() ? '' : `${T.muted('worktrees')} ${st.worktrees && st.git && writers() > 1 ? T.green('on') : 'off'}   `}${T.muted('questions first')} ${grill() ? T.green('yes') : 'no'}   ${solo() ? '' : `${T.muted('I approve the plan')} ${st.approve ? T.green('yes') : 'no'}   `}${T.muted('when done')} ${AFTER.find(([k]) => k === st.after)[1]}`,
+      `${T.muted('worktrees')} ${st.worktrees && st.git && writers() > 1 ? T.green('on') : 'off'}   ${T.muted('questions first')} ${st.grill ? T.green('yes') : 'no'}   ${T.muted('I approve the plan')} ${st.approve ? T.green('yes') : 'no'}   ${T.muted('when done')} ${AFTER.find(([k]) => k === st.after)[1]}`,
       '',
-      `${T.accent('▶')} ${T.bold('Press enter to start')}${grill() ? T.muted(` — ${solo() ? 'it' : 'the lead'} reads the repo and asks you first`) : ''}`,
+      `${T.accent('▶')} ${T.bold('Press enter to start')}${st.grill ? T.muted(' — the lead reads the repo and asks you first') : ''}`,
     ];
     return { title: 'Ready', row: -1, lines };
   }
@@ -810,17 +805,17 @@ export function runResultScreen(app, opts = {}) {
       const T = a.T;
       const r = ctl.rec();
       if (ctl.job?.error) return wrap(`The run stopped: ${ctl.job.error.message}`, w).map((l) => T.red(l));
-      if (!r) return [`${T.accent(spin(a))} ${T.bold('Starting…')}`];
+      if (!r) return [`${T.accent(spin(a))} ${T.bold('Starting the team…')}`];
       const tasks = r.tasks || [];
       const head = [
         T.bold(cut(r.goal, w)),
         `${ctl.busy() ? `${T.accent(spin(a))} ${T.pill(String(r.status || 'running').toUpperCase(), PALETTE.accent)}` : runPillOf(T, r.status)} ${T.muted(`${tasks.filter((t) => t.status === 'done').length}/${tasks.length} tasks done`)}${r.costUsd ? T.muted(` · ${money(r.costUsd)}`) : ''}${r.audit?.status && r.audit.status !== 'pending' ? T.muted(` · audit ${r.audit.status}`) : ''}${r.followUps?.length ? T.muted(` · ${r.followUps.length} follow-up${r.followUps.length > 1 ? 's' : ''}`) : ''}${r.shipped ? T.green(` · on ${r.shipped.branch}`) : ''}`,
       ];
-      if (ctl.busy()) return [...head, ...askLines(T, r, w), ...wrap(r.team?.solo ? `${r.team.name} is working. Watch it (1), or message it (3): it takes the message in without starting over.` : 'The team is working. Watch it (1), or message an agent and it takes the message in without starting over.', w).map((l) => T.muted(l))];
+      if (ctl.busy()) return [...head, ...askLines(T, r, w), ...wrap('The team is working. Watch it (1), or message an agent and it takes the message in without starting over.', w).map((l) => T.muted(l))];
       // Things worth a second look: failed tasks (a model that stopped at its step limit, say).
       const failed = tasks.filter((t) => t.status === 'failed');
       for (const t of failed.slice(-3)) head.push(T.yellow(cut(`! ${t.id} ${t.assignee}: ${String(t.result || '').replace(/^FAILED:\s*/, '').split('\n')[0]}`, w)));
-      if (failed.length) head.push(...wrap(r.team?.solo ? 'Continue (2) to have it try again.' : 'Continue (2) to have the lead hand it to someone else, or talk to the agent (3).', w).map((l) => T.muted(l)));
+      if (failed.length) head.push(...wrap('Continue (2) to have the lead hand it to someone else, or talk to the agent (3).', w).map((l) => T.muted(l)));
       head.push(...continuityLines(T, r, w));
       return head;
     },
@@ -829,7 +824,7 @@ export function runResultScreen(app, opts = {}) {
       ctl.tick(a);
       const r = ctl.rec();
       const home = { key: '0', label: 'Back home', run: (x) => { while (x.stack.length > 1) x.stack.pop(); x.paint(); } };
-      const talk = { key: '2', label: 'The conversation', hint: r?.team?.solo ? 'Say what is next, the way you would in its own CLI: it carries on in the same session. What it did is there too.' : 'Talk with the lead the way you would in its own CLI: it answers, or takes what you ask for to the team. What the team did is there too.', run: (x) => x.push(conversationScreen(x, ctl)) };
+      const talk = { key: '2', label: 'The conversation', hint: 'Talk with the lead the way you would in its own CLI: it answers, or takes what you ask for to the team. What the team did is there too.', run: (x) => x.push(conversationScreen(x, ctl)) };
       if (ctl.job?.error || (!r && !ctl.busy())) return [home];
       if (ctl.busy()) {
         const ask = pendingAsks(r)[0];
@@ -839,26 +834,26 @@ export function runResultScreen(app, opts = {}) {
             { key: 'a', label: 'Always allow that for this run', hint: `${ask.keys.map((k) => k.replace(/^Bash:/, '')).join(', ')}: no more questions about it until the run ends.`, run: (x) => answerAsk(x, ctl, { allow: true, always: true }) },
             { key: 'n', label: 'Say no', hint: 'It carries on without it (or reports what it needed).', run: (x) => answerAsk(x, ctl, { allow: false }) },
           ] : []),
-          { key: '1', label: r?.team?.solo ? 'Watch it work' : 'Watch the team', hint: 'The live dashboard: who is doing what, each agent\'s instructions, activity and diff. There, m messages an agent and r sends a task back.', run: ctl.watch },
+          { key: '1', label: 'Watch the team', hint: 'The live dashboard: who is doing what, each agent\'s instructions, activity and diff. There, m messages an agent and r sends a task back.', run: ctl.watch },
           talk,
           { key: '3', label: 'Message an agent', hint: 'It stops, takes your message in and carries on in the same session.', preview: (x, w) => peoplePreview(x, r, w), run: (x) => x.push(peopleScreen(x, () => (ctl.fresh(), ctl.rec()), { live: true })) },
-          { ...home, hint: 'The work goes on; open it again from Conversations.' },
+          { ...home, hint: 'The team keeps working; open it again from Conversations.' },
         ];
       }
       const files = ctl.files(a);
       const canShip = files?.length && !r.shipped;
       const review = String(r.review || '').replace(/^VERDICT:.*\n?/, '');
       return [
-        { key: '1', label: r.team?.solo ? 'What it says' : 'What the lead said', hint: r.team?.solo ? 'What it did, how it checked, and what is open.' : 'The lead\'s review of the work.', preview: (x, w) => renderMarkdown(x.T, review || '(no review)', w).slice(0, 60), run: (x) => x.push(textScreen(r.team?.solo ? 'What it says' : 'The lead\'s review', (y, w) => renderMarkdown(y.T, r.review || '(none)', w))) },
+        { key: '1', label: 'What the lead said', hint: 'The lead\'s review of the work.', preview: (x, w) => renderMarkdown(x.T, review || '(no review)', w).slice(0, 60), run: (x) => x.push(textScreen('The lead\'s review', (y, w) => renderMarkdown(y.T, r.review || '(none)', w))) },
         { ...talk, label: 'Continue the conversation', badge: a.T.muted(`${(r.followUps?.length || 0) + 1} turn(s)`) },
-        { key: '3', label: r.team?.solo ? 'Ask one of them' : 'Talk to the team', badge: a.T.muted(`${Object.keys(r.nodes || {}).length} agents`), hint: 'Ask any agent about its work, or give feedback on its feedback. Each one continues the session it worked in, so it remembers.', preview: (x, w) => peoplePreview(x, r, w), run: (x) => x.push(peopleScreen(x, ctl.rec)) },
+        { key: '3', label: 'Talk to the team', badge: a.T.muted(`${Object.keys(r.nodes || {}).length} agents`), hint: 'Ask any agent about its work, or give feedback on its feedback. Each one continues the session it worked in, so it remembers.', preview: (x, w) => peoplePreview(x, r, w), run: (x) => x.push(peopleScreen(x, ctl.rec)) },
         { key: '4', label: 'Read the report', hint: 'The brief, follow-ups, every task, the review, the audit and each member\'s answer.', run: (x) => x.push(reportScreen(x, r)) },
-        { key: '5', label: 'See the changes', badge: files ? a.T.muted(`${files.length} file(s)`) : '', hint: files ? 'Everything that changed, as one diff.' : 'The diff each writing task made.', preview: (x) => (files || []).slice(0, 40).map((f) => `  ${x.T.green('•')} ${f}`), run: (x) => x.push(textScreen('Changes', (y) => diffOf(y, r))) },
+        { key: '5', label: 'See the changes', badge: files ? a.T.muted(`${files.length} file(s)`) : '', hint: files ? 'Everything the team changed, as one diff.' : 'The diff each writing task made.', preview: (x) => (files || []).slice(0, 40).map((f) => `  ${x.T.green('•')} ${f}`), run: (x) => x.push(textScreen('Changes', (y) => diffOf(y, r))) },
         ...(canShip ? [
-          { key: '6', label: 'Commit to a new branch', hint: 'Only this run\'s changes; anything you had uncommitted before stays out. You end up on the new branch.', run: (x) => ctl.ship(x, {}) },
+          { key: '6', label: 'Commit to a new branch', hint: 'Only the team\'s changes; anything you had uncommitted before stays out. You end up on the new branch.', run: (x) => ctl.ship(x, {}) },
           ...(hasRemote(a.cwd) ? [{ key: '7', label: 'Commit, push and open a draft PR', hint: 'The same, then git push and a draft pull request with gh (or a link to open one).', run: (x) => ctl.ship(x, { push: true, pr: true }) }] : []),
         ] : []),
-        ...(openLead(r) ? [{ key: 'o', label: `Open ${r.team.solo ? 'the' : 'the lead\'s'} session in ${agentLabelOf(r.nodes[r.team.name].agent)}`, hint: 'Carry on by hand, in its own CLI, in the very conversation it had. Come back here and continue: it picks up from where you left it.', run: (x) => openLead(r)(x) }] : []),
+        ...(openLead(r) ? [{ key: 'o', label: `Open the lead's session in ${agentLabelOf(r.nodes[r.team.name].agent)}`, hint: 'Carry on by hand, in the lead\'s own CLI, in the very conversation it had. Come back here and continue: the lead picks up from where you left it.', run: (x) => openLead(r)(x) }] : []),
         { key: '8', label: 'Open the dashboard', hint: 'The final state: every agent\'s instructions, activity and diff.', run: ctl.watch },
         { key: '9', label: 'Replay it', hint: 'Play the run back from its recorded timeline.', run: (x) => x.suspend(() => x.commands.top?.({ _: [], replay: r.id }, x.cwd), { pauseAfter: false }) },
         home,
@@ -885,8 +880,8 @@ function continuityLines(T, r, w) {
   const leadNode = r.team ? r.nodes?.[r.team.name] : null;
   if (r.leadSession && leadNode) out.push(T.faint(cut(r.leadContinuity === 'summary'
     ? `${r.adopted ? 'This conversation came with the repository' : "The lead's earlier session was gone"}, so it started a new ${agentLabelOf(leadNode.agent)} session from the recap; that one continues now.`
-    : `${r.team?.solo ? 'It' : 'The lead'} remembers this conversation (its ${agentLabelOf(leadNode.agent)} session continues).`, w)));
-  else if (r.recap) out.push(T.faint(cut(`${r.team?.solo ? 'It' : 'The lead'} starts from its recap of this conversation${r.adopted ? ' (it came with the repository)' : ''}.`, w)));
+    : `The lead remembers this conversation (its ${agentLabelOf(leadNode.agent)} session continues).`, w)));
+  else if (r.recap) out.push(T.faint(cut(`The lead starts from its recap of this conversation${r.adopted ? ' (it came with the repository)' : ''}.`, w)));
   if (r.conversationFile) out.push(T.faint(cut(`Written down in ${r.conversationFile}: commit it and continue on any machine.`, w)));
   if (r.learned?.length) out.push(T.faint(cut(`Added to the project memory: ${r.learned.at(-1)}${r.learned.length > 1 ? ` (+${r.learned.length - 1})` : ''}`, w)));
   return out;
@@ -917,7 +912,7 @@ export function conversationEntries(root, rec) {
     const res = results.find((x) => x.n === n);
     const end = res?.ended ? ms(res.ended) : last ? ms(rec.ended, at) : ms(fus[i]?.at, at) - 1;
     out.push({
-      type: 'turn', n, last, at: end, solo: Boolean(rec.team?.solo),
+      type: 'turn', n, last, at: end,
       status: res?.status || (last ? rec.status : fus[i]?.after) || 'done',
       review: res ? res.review : last ? rec.review || '' : '',
       audit: res ? res.audit : last ? rec.audit?.status || null : null,
@@ -936,7 +931,6 @@ export function conversationEntries(root, rec) {
 }
 
 const TASK_ICON = { done: ['green', '✓'], failed: ['red', '✗'], skipped: ['faint', '–'] };
-const SOLO_DOING = { running: 'Working on it', auditing: 'A second pair of eyes is looking at the result' };
 const RUN_DOING = { planning: 'The lead is planning', supervising: 'The team is working', running: 'The team is working', reviewing: 'The lead is reviewing the work', auditing: 'The auditor is checking the lead\'s result' };
 const SLASH = [
   ['/watch', 'the live dashboard'],
@@ -954,8 +948,6 @@ const SLASH = [
   ['/menu', 'the run\'s menu: replay, back home'],
 ];
 const TALK_MODES = [['auto', 'the lead decides'], ['talk', 'just talk'], ['work', 'the team does it']];
-const SOLO_MODES = [['auto', 'same session'], ['talk', 'just talk, no edits']];
-const modesOf = (r) => (r?.team?.solo ? SOLO_MODES : TALK_MODES);
 
 function taskLine(T, t, w) {
   const [color, icon] = TASK_ICON[t.status] || ['accent', '•'];
@@ -976,7 +968,7 @@ function entryLines(T, e, w, { lead, leadAgent, files }) {
   }
   // A turn's outcome.
   const done = e.tasks.filter((t) => t.status === 'done').length;
-  const head = `${vend(T, leadAgent, T.bold(lead))} ${runPillOf(T, e.status)} ${T.muted(`${e.n ? `follow-up ${e.n}` : 'the goal'} · ${done}/${e.tasks.length} tasks done${e.audit && e.audit !== 'pending' ? ` · ${e.solo ? 'second look' : 'audit'} ${e.audit}` : ''}`)}`;
+  const head = `${vend(T, leadAgent, T.bold(lead))} ${runPillOf(T, e.status)} ${T.muted(`${e.n ? `follow-up ${e.n}` : 'the goal'} · ${done}/${e.tasks.length} tasks done${e.audit && e.audit !== 'pending' ? ` · audit ${e.audit}` : ''}`)}`;
   const lines = [head];
   if (e.tasks.length) {
     lines.push(`  ${T.bold('What was done')}`);
@@ -988,7 +980,7 @@ function entryLines(T, e, w, { lead, leadAgent, files }) {
   if (e.last && files?.length) lines.push(`  ${T.bold(`Changed ${files.length} file${files.length > 1 ? 's' : ''}`)} ${T.muted(cut(files.join(', '), w - 20))}`);
   const review = renderMarkdown(T, String(e.review || '').replace(/^VERDICT:.*\n?/, '').trim(), w - 2);
   if (review.length) {
-    lines.push(`  ${T.bold(e.solo ? 'What it says' : e.last ? 'The lead\'s review' : 'Review')}`);
+    lines.push(`  ${T.bold(e.last ? 'The lead\'s review' : 'Review')}`);
     const cap = e.last ? review : review.slice(0, 8);
     lines.push(...cap.map((l) => `  ${l}`), ...(cap.length < review.length ? [`  ${T.faint('…')}`] : []));
   }
@@ -1065,10 +1057,10 @@ export function conversationScreen(app, ctl) {
     title: 'Conversation',
     live: true,
     typing: true,
-    keys: () => [['enter', 'send'], ['tab', `mode: ${(modesOf(ctl.rec()).find(([m]) => m === st.mode) || modesOf(ctl.rec())[0])[1]}`], ['/', 'commands'], ['pgup/pgdn', 'scroll'], ['esc', st.f.value ? 'clear' : 'menu']],
+    keys: () => [['enter', 'send'], ['tab', `mode: ${TALK_MODES.find(([m]) => m === st.mode)[1]}`], ['/', 'commands'], ['pgup/pgdn', 'scroll'], ['esc', st.f.value ? 'clear' : 'menu']],
     onKey(key, a) {
       ctl.A = a;
-      if (key === '\t') { const modes = modesOf(ctl.rec()); const i = modes.findIndex(([m]) => m === st.mode); st.mode = modes[(i + 1) % modes.length][0]; ctl.mode = st.mode; return true; }
+      if (key === '\t') { const i = TALK_MODES.findIndex(([m]) => m === st.mode); st.mode = TALK_MODES[(i + 1) % TALK_MODES.length][0]; ctl.mode = st.mode; return true; }
       if (key === '\u001b[5~' || (key === '\u001b[A' && !st.f.value)) { st.scroll += key === '\u001b[A' ? 1 : 10; return true; }
       if (key === '\u001b[6~' || (key === '\u001b[B' && !st.f.value)) { st.scroll = Math.max(0, st.scroll - (key === '\u001b[B' ? 1 : 10)); return true; }
       if (key === '\u001b' && st.f.value) { clear(); return true; }
@@ -1088,9 +1080,8 @@ export function conversationScreen(app, ctl) {
       const busy = ctl.busy();
       const lead = r?.team?.name || 'lead';
       const leadAgent = r?.team ? r.nodes?.[r.team.name]?.agent || r.team.agent : null;
-      const solo = Boolean(r?.team?.solo);
       const body = [];
-      if (!r) body.push(ctl.job?.error ? T.red(`The run stopped: ${ctl.job.error.message}`) : `${T.accent(spin(a))} ${T.bold('Starting…')}`);
+      if (!r) body.push(ctl.job?.error ? T.red(`The run stopped: ${ctl.job.error.message}`) : `${T.accent(spin(a))} ${T.bold('Starting the team…')}`);
       const entries = conversationEntries(a.cwd, r);
       // Your message shows at once, before the lead's record of it is written.
       if (tn.pending && busy && !entries.some((e) => e.type === 'you' && e.text === tn.pending.text && e.at >= tn.pending.at - 2000)) entries.push({ type: 'you', text: tn.pending.text, at: tn.pending.at, mode: tn.pending.mode });
@@ -1104,24 +1095,24 @@ export function conversationScreen(app, ctl) {
         } else if (!r.ended) {
           const n = r.followUps?.length || 0;
           const tasks = turnTasks(r, n);
-          body.push(`${T.accent(spin(a))} ${T.bold(r.team?.solo ? SOLO_DOING[r.status] || 'Working on it' : RUN_DOING[r.status] || 'The team is working')}${T.muted(` · ${tasks.filter((t) => t.status === 'done').length}/${tasks.length} tasks done${r.costUsd ? ` · ${money(r.costUsd)}` : ''}`)}`);
+          body.push(`${T.accent(spin(a))} ${T.bold(RUN_DOING[r.status] || 'The team is working')}${T.muted(` · ${tasks.filter((t) => t.status === 'done').length}/${tasks.length} tasks done${r.costUsd ? ` · ${money(r.costUsd)}` : ''}`)}`);
           for (const t of tasks) body.push(TASK_ICON[t.status] ? taskLine(T, t, w) : `  ${['claimed', 'running'].includes(t.status) ? T.accent(spin(a)) : T.faint('·')} ${cut(`${t.id} ${t.title}`, w - 30)} ${T.muted(t.assignee || '')}`);
-          body.push(T.faint('  /watch opens the live dashboard. A message now goes to ' + (solo ? `${lead} while it works.` : 'the lead while the team works.')), '');
-        } else body.push(`${T.accent(spin(a))} ${T.muted(solo ? `${lead} is starting…` : `${lead} is handing it to the team…`)}`, '');
+          body.push(T.faint('  /watch opens the live dashboard. A message now goes to the lead while the team works.'), '');
+        } else body.push(`${T.accent(spin(a))} ${T.muted(`${lead} is handing it to the team…`)}`, '');
       }
       if (!busy && r) {
         body.push(...continuityLines(T, r, w));
         const stopped = ['interrupted', 'failed'].includes(r.status);
-        if (stopped) body.push(...wrap(r.status === 'interrupted' ? `The run stopped before it finished${r.stopReason ? ` (${r.stopReason})` : ''}. Say "carry on" and ${lead} ${solo ? 'does' : 'hands out'} what was left, or tell it what to do instead.` : `The run failed. Tell ${lead} what to do: ${solo ? 'try again, or go about it another way' : 'try again, hand a task to someone else, or change the plan'}.`, w).map((l) => T.yellow(l)));
+        if (stopped) body.push(...wrap(r.status === 'interrupted' ? `The run stopped before it finished${r.stopReason ? ` (${r.stopReason})` : ''}. Say "carry on" and ${lead} hands out what was left, or tell it what to do instead.` : `The run failed. Tell ${lead} what to do: try again, hand a task to someone else, or change the plan.`, w).map((l) => T.yellow(l)));
         else if (r.status === 'audit-rejected') body.push(...wrap(`The auditor rejected the result. Say "fix what the auditor found", or ask ${lead} what it thinks.`, w).map((l) => T.yellow(l)));
-        body.push(T.muted(cut(r.shipped ? `Committed to ${r.shipped.branch}. Type what is next, or / for the commands.` : `Type what is next: ${lead} ${r.team?.solo ? 'carries on in the same session' : 'answers, or takes it to the team'}. /changes to look, /ship or /pr to commit.`, w)));
+        body.push(T.muted(cut(r.shipped ? `Committed to ${r.shipped.branch}. Type what is next, or / for the commands.` : `Type what is next: ${lead} answers, or takes it to the team. /changes to look, /ship or /pr to commit.`, w)));
       }
       const askBox = r ? askLines(T, r, W - 4) : [];
       const typed = st.f.value;
       const hints = typed.startsWith('/') && !typed.includes(' ') ? SLASH.filter(([c]) => c.startsWith(typed.toLowerCase())) : [];
       const hintLines = hints.map(([c, d]) => `  ${T.accent(c.padEnd(9))} ${T.muted(d)}`);
       const canType = !(busy && tn.phase === 'lead');
-      const modeTitle = busy ? T.muted(`to ${lead}, while ${solo ? 'it' : 'the team'} works`) : st.mode === 'auto' || (solo && st.mode === 'work') ? T.muted(solo ? `to ${lead} · in the same session` : `to ${lead} · it decides: answer, or the team does it`) : st.mode === 'talk' ? T.muted(`to ${lead} · just talk`) : T.yellow('straight to the team');
+      const modeTitle = busy ? T.muted(`to ${lead}, while the team works`) : st.mode === 'auto' ? T.muted(`to ${lead} · it decides: answer, or the team does it`) : st.mode === 'talk' ? T.muted(`to ${lead} · just talk`) : T.yellow('straight to the team');
       const input = box(T, { width: W - 4, active: canType, title: modeTitle, lines: fieldLines(T, st.f, (st.width = W - 8), { placeholder: canType ? (busy ? `message ${lead}` : 'what next?') : `${lead} is answering…`, maxLines: 3, focused: canType }) });
       const room = H - 2 - input.length - hintLines.length - askBox.length;
       st.scroll = Math.min(st.scroll, Math.max(0, body.length - room));
@@ -1256,8 +1247,8 @@ function teamEditScreen(app, ctl) {
         else if (key === '+') st.typeModel = { node, agent: node.agent, f: { value: '', cursor: 0 } };
         else if (key === 'p' && cur.kind === 'member') { node.parallel = (node.parallel || 1) >= 4 ? undefined : (node.parallel || 1) + 1; st.dirty = true; }
         else if (key === 'x' && cur.kind === 'member') {
-          if (def.members.length < 2 && !canMake(def.lead.agent)) a.say(a.T.yellow('A team needs at least one member besides the lead.'));
-          else { def.members.splice(def.members.indexOf(node), 1); if (!def.members.length) def.solo = true; st.dirty = true; st.row = Math.min(st.row, rows().length - 1); a.say(a.T.yellow(`${node.name} leaves the team from the next turn.`)); }
+          if (def.members.length < 2) a.say(a.T.yellow('A team needs at least one member besides the lead.'));
+          else { def.members.splice(def.members.indexOf(node), 1); st.dirty = true; st.row = Math.min(st.row, rows().length - 1); a.say(a.T.yellow(`${node.name} leaves the team from the next turn.`)); }
         }
       }
       return true;
@@ -1286,7 +1277,7 @@ function teamEditScreen(app, ctl) {
         const mark = row.kind === 'lead' ? T.accent('★') : row.kind === 'auditor' ? T.magenta('◎') : T.faint('·');
         const name = modelLabel(n.model) + (n.models?.length > 1 ? ` +${n.models.length - 1}` : '');
         const model = on ? chooser(T, st.models ? name : `${spin(a)} models…`, true) : T.muted(name);
-        lines.push(`${mark} ${pad(T.bold(cut(n.name, 14)), 15)} ${pad(vend(T, n.agent, label(n.agent)), 14)} ${model}${effortTag(T, n.effort)}${n.parallel > 1 ? T.cyan(` ×${n.parallel}`) : ''}${row.kind === 'lead' ? T.faint(def.solo && !def.members.length ? '  does it all' : '  lead') : row.kind === 'auditor' ? T.faint(def.solo && !def.members.length ? '  one look' : '  auditor') : ''}`);
+        lines.push(`${mark} ${pad(T.bold(cut(n.name, 14)), 15)} ${pad(vend(T, n.agent, label(n.agent)), 14)} ${model}${effortTag(T, n.effort)}${n.parallel > 1 ? T.cyan(` ×${n.parallel}`) : ''}${row.kind === 'lead' ? T.faint('  lead') : row.kind === 'auditor' ? T.faint('  auditor') : ''}`);
       });
       if (st.typeModel) lines.push('', ...box(T, { width: Math.max(20, w - 2), active: true, title: T.muted(`a model for ${label(st.typeModel.agent)} (its CLI must know the name)`), lines: fieldLines(T, st.typeModel.f, Math.max(10, w - 6), { placeholder: st.typeModel.agent === 'claude' ? 'e.g. opus, or claude-opus-5-6' : 'the model name, as its CLI takes it', maxLines: 1 }) }));
       lines.push('', T.faint('←→ model · t thinking · + type a model · p tasks at once · x take a member off'));

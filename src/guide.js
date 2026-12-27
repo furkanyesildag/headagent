@@ -32,7 +32,7 @@ Everything is saved in \`~/.config/headagent/config.json\`. \`headagent onboard\
 | Key | What it does |
 |---|---|
 | c | **Continue**: the conversation you were last in, where you left off |
-| 1 | **Start something**: say what you want; one agent does it, or a team if you add helpers |
+| 1 | **Start a team run**: a six-step form, then the lead's questions, then the live dashboard |
 | 2 | **Watch**: the run in progress, or the latest finished run |
 | 3 | **Conversations**: every team run, most recent first: continue one, read the report, see the changes, ship them |
 | 4 | **Agents**: each CLI, its version, its models, how to sign in, connecting it over MCP |
@@ -47,29 +47,19 @@ Numbers jump, ↑↓ and Enter open, Esc goes back, \`?\` opens this guide, \`q\
   },
   {
     id: 'team',
-    title: 'How a run works',
-    summary: 'One maker, or a team: brief, plan, work, review, audit, report',
+    title: 'How a team run works',
+    summary: 'Brief, plan, work, review, audit, report',
     body: `
-## One maker (the default)
-
-One agent does the whole job itself, in one session, from your own words, just as it would in its own CLI. Nothing is split and nobody rewrites what you asked. When it is done, a **critic** that took no part (a cheaper model: Claude Sonnet when you have Claude Code) opens the result, looks at it once and says what is weak; the maker fixes that in the same session, and the turn ends. A small change (up to 2 files and 30 lines), a question, or a budget that is spent skips the critic.
-
-What you say next goes straight into the same session. Start one from the app (1, with nobody switched on under Helpers) or with \`headagent solo "<what you want>"\` (\`--lead claude@opus\`, \`--audit none\` for no second look, \`--grill\` to be asked first).
-
-Best for an app, a design, or a feature that should feel made by one hand. Use a **team** when the work splits into parts that do not depend on each other, or to mix agents from several vendors.
-
-## A team
-
 A team run turns one goal into finished, reviewed work. Start one from the app (1) or with \`headagent team "<goal>"\`.
 
 ## The new run form
 
 Six steps, with the steps and a live org chart on the left. \`1\`–\`6\` jump between them, Tab goes to the next one.
 
-1. **Goal**: what you want, in your own words.
-2. **Maker** (or **Lead**, with helpers): the agent and model that does the job, or plans and reviews it. Give it your strongest model. ←→ changes the model.
-3. **Helpers** (or **Team**): nobody is on by default, so one maker does it all. Space turns a member on or off, ←→ picks its model, \`m\` gives it several models (the lead then picks one per task; see \`headagent help models\`), \`e\` gives it a role. A role like \`review\` or \`research\` makes a member read-only.
-4. **Critic** (or **Auditor**): none, one from another vendor (recommended), or one you pick.
+1. **Goal**: what the team should do, in your own words.
+2. **Lead**: the agent and model that plans and reviews. Give it your strongest model. ←→ changes the model.
+3. **Team**: space turns a member on or off, ←→ picks its model, \`m\` gives it several models (the lead then picks one per task; see \`headagent help models\`), \`e\` gives it a role. A role like \`review\` or \`research\` makes a member read-only.
+4. **Auditor**: none, one from another vendor (recommended), or one you pick.
 5. **Options**: writers in parallel (git worktrees), whether the lead asks you first, what happens when the run is done (ask me, commit to a branch, branch and draft PR, leave it uncommitted), and the project's skills.
 6. **Review**: the whole team on one page. Enter starts. \`s\` saves the team as your default.
 
